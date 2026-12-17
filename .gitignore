@@ -1,0 +1,16 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+
+# Local runtime & secrets
+config.json
+data/
+session/
+*.session*
+*.db*
+*.log
+qr-login.png
+
+# OS
+.DS_Store

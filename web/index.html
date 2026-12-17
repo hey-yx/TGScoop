@@ -1,0 +1,2171 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TGScoop · 群消息监听</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23171717'/%3E%3Ctext x='16' y='21' text-anchor='middle' font-family='system-ui,sans-serif' font-size='14' font-weight='700' fill='%23ffffff'%3ETG%3C/text%3E%3C/svg%3E">
+<style>
+  :root {
+    --zen-primary: #3080ff;
+    --zen-primary-fg: #fafafa;
+    --zen-surface-raised: #fafafa;
+    --zen-surface: #ffffff;
+    --zen-surface-overlay: #ffffff;
+    --zen-surface-sunken: #f5f5f5;
+    --zen-surface-inverted: #171717;
+    --zen-interactive-bg: #f5f5f5;
+    --zen-interactive-bg-hover: #e5e5e5;
+    --zen-interactive-bg-pressed: #d4d4d4;
+    --zen-fg: #171717;
+    --zen-fg-muted: #737373;
+    --zen-fg-disabled: #a1a1a1;
+    --zen-border: #d4d4d4;
+    --zen-border-muted: #e5e5e5;
+    --zen-border-strong: #a1a1a1;
+    --zen-focus-ring: #a1a1a1;
+
+    --zen-info-bg: #eff6ff;
+    --zen-info-fg: #1c398e;
+    --zen-success: #00c758;
+    --zen-success-bg: #f0fdf4;
+    --zen-success-fg: #0d542b;
+    --zen-warning: #edb200;
+    --zen-warning-bg: #fefce8;
+    --zen-warning-fg: #733e0a;
+    --zen-error: #fb2c36;
+    --zen-error-bg: #fef2f2;
+    --zen-error-fg: #82181a;
+
+    --zen-font: "Inter", ui-sans-serif, -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+    --zen-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+    --zen-radius: 6px;
+    --zen-radius-lg: 8px;
+    --zen-radius-xl: 12px;
+
+    --zen-shadow-xs: 0 1px 2px #0000000d;
+    --zen-shadow-sm: 0 1px 3px #0000001a;
+    --zen-shadow-lg: 0 10px 15px -3px #0000001a;
+    --zen-shadow-xl: 0 20px 25px -5px #0000001a;
+
+    --zen-ease: cubic-bezier(0.4, 0, 0.2, 1);
+    --zen-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+    --zen-ease-spring: cubic-bezier(0.34, 1.35, 0.64, 1);
+    --zen-ease-modal: cubic-bezier(0.175, 0.885, 0.32, 1.275);
+  }
+
+  html[data-theme="dark"] {
+    --zen-surface-raised: #262626;
+    --zen-surface: #171717;
+    --zen-surface-overlay: #171717;
+    --zen-surface-sunken: #262626;
+    --zen-surface-inverted: #f5f5f5;
+    --zen-interactive-bg: #262626;
+    --zen-interactive-bg-hover: #404040;
+    --zen-interactive-bg-pressed: #525252;
+    --zen-fg: #f5f5f5;
+    --zen-fg-muted: #a1a1a1;
+    --zen-fg-disabled: #737373;
+    --zen-border: #404040;
+    --zen-border-muted: #303030;
+    --zen-border-strong: #525252;
+    --zen-focus-ring: #737373;
+
+    --zen-info-bg: #3080ff33;
+    --zen-info-fg: #dbeafe;
+    --zen-success-bg: #00c75833;
+    --zen-success-fg: #dcfce7;
+    --zen-warning-bg: #edb20033;
+    --zen-warning-fg: #fef9c2;
+    --zen-error-bg: #fb2c3633;
+    --zen-error-fg: #ffe2e2;
+  }
+
+  *, *::before, *::after { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--zen-surface-raised);
+    color: var(--zen-fg);
+    font-family: var(--zen-font);
+    font-size: 14px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    min-height: 100%;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--zen-primary);
+    outline-offset: 2px;
+  }
+
+  button, input, textarea, select {
+    font-family: inherit;
+    font-size: 14px;
+    color: inherit;
+  }
+
+  .app-shell {
+    display: flex;
+    min-height: 100vh;
+    padding: 12px;
+    gap: 12px;
+  }
+
+  /* 左侧悬浮圆角侧栏 (Umami 规范: 244px, 12px 外边距, 8px 圆角, 1px 细边框) */
+  .sidebar {
+    width: 244px;
+    flex-shrink: 0;
+    background: var(--zen-surface);
+    border: 1px solid var(--zen-border-muted);
+    border-radius: var(--zen-radius-lg);
+    display: flex;
+    flex-direction: column;
+    padding: 14px 10px;
+    position: sticky;
+    top: 12px;
+    height: calc(100vh - 24px);
+    z-index: 30;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 6px 10px 14px;
+    border-bottom: 1px solid var(--zen-border-muted);
+    margin-bottom: 10px;
+  }
+  .brand-mark {
+    width: 22px;
+    height: 22px;
+    border-radius: var(--zen-radius);
+    background: var(--zen-fg);
+    color: var(--zen-surface);
+    display: grid;
+    place-items: center;
+    font-weight: 700;
+    font-size: 12px;
+    letter-spacing: -0.04em;
+    flex-shrink: 0;
+  }
+  .brand-name {
+    font-size: 15px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+  }
+
+  .nav-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    flex: 1;
+    overflow-y: auto;
+  }
+
+  .nav-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    height: 36px;
+    padding: 0 10px;
+    border: none;
+    background: transparent;
+    border-radius: var(--zen-radius);
+    color: var(--zen-fg-muted);
+    font-weight: 500;
+    cursor: pointer;
+    text-align: left;
+    transition: background-color 150ms var(--zen-ease), color 150ms var(--zen-ease);
+  }
+  .nav-item:hover {
+    background: var(--zen-interactive-bg);
+    color: var(--zen-fg);
+  }
+  .nav-item.active {
+    background: var(--zen-surface-sunken);
+    color: var(--zen-fg);
+    font-weight: 600;
+  }
+  .nav-left {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-width: 0;
+  }
+  .nav-left svg {
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+    opacity: 0.85;
+  }
+  .nav-badge {
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    color: var(--zen-fg-muted);
+    padding: 1px 6px;
+    border-radius: 9999px;
+    background: var(--zen-surface-sunken);
+  }
+  .nav-item.active .nav-badge {
+    background: var(--zen-surface);
+    color: var(--zen-fg);
+    border: 1px solid var(--zen-border-muted);
+  }
+
+  .sidebar-footer {
+    border-top: 1px solid var(--zen-border-muted);
+    padding-top: 10px;
+    margin-top: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .tg-pill {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px;
+    border-radius: var(--zen-radius);
+    background: var(--zen-surface-sunken);
+    font-size: 12px;
+    cursor: pointer;
+    border: 1px solid transparent;
+    text-align: left;
+    width: 100%;
+    transition: border-color 150ms var(--zen-ease);
+  }
+  .tg-pill:hover { border-color: var(--zen-border); }
+  .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 9999px;
+    flex-shrink: 0;
+    background: var(--zen-fg-disabled);
+  }
+  .dot.ok { background: var(--zen-success); }
+  .dot.warn { background: var(--zen-warning); }
+  .dot.err { background: var(--zen-error); }
+  .tg-pill-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--zen-fg-muted);
+  }
+
+  .theme-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 4px;
+  }
+  .theme-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 32px;
+    padding: 0 10px;
+    border-radius: var(--zen-radius);
+    border: 1px solid var(--zen-border-muted);
+    background: var(--zen-surface);
+    color: var(--zen-fg-muted);
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 500;
+    transition: border-color 150ms var(--zen-ease), color 150ms var(--zen-ease);
+  }
+  .theme-btn:hover { border-color: var(--zen-border-strong); color: var(--zen-fg); }
+  .theme-icon-wrap {
+    display: inline-flex;
+    transition: transform 220ms var(--zen-ease-out);
+  }
+  .theme-btn.swapping .theme-icon-wrap {
+    transform: rotate(180deg) scale(0.8);
+  }
+
+  /* 主工作面 */
+  .main-stage {
+    flex: 1;
+    min-width: 0;
+    background: var(--zen-surface);
+    border: 1px solid var(--zen-border-muted);
+    border-radius: var(--zen-radius-xl);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .mobile-bar {
+    display: none;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--zen-border-muted);
+    background: var(--zen-surface);
+  }
+
+  .stage-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 16px 20px;
+    border-bottom: 1px solid var(--zen-border-muted);
+    flex-wrap: wrap;
+  }
+  .stage-title {
+    margin: 0;
+    font-size: 20px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    line-height: 1.3;
+  }
+  .stage-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  /* 36px 控件体系 */
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 36px;
+    padding: 0 14px;
+    border-radius: var(--zen-radius);
+    border: 1px solid var(--zen-border);
+    background: var(--zen-surface);
+    color: var(--zen-fg);
+    font-weight: 500;
+    cursor: pointer;
+    box-shadow: var(--zen-shadow-xs);
+    white-space: nowrap;
+    transition: background-color 150ms var(--zen-ease), border-color 150ms var(--zen-ease), opacity 150ms var(--zen-ease);
+  }
+  .btn:hover:not(:disabled) { border-color: var(--zen-border-strong); background: var(--zen-interactive-bg); }
+  .btn:active:not(:disabled) { background: var(--zen-interactive-bg-pressed); }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .btn-primary {
+    background: var(--zen-primary);
+    border-color: var(--zen-primary);
+    color: var(--zen-primary-fg);
+  }
+  .btn-primary:hover:not(:disabled) { background: var(--zen-primary); border-color: var(--zen-primary); opacity: 0.9; }
+  .btn-primary:active:not(:disabled) { opacity: 0.8; }
+  .btn-ghost {
+    border-color: transparent;
+    background: transparent;
+    box-shadow: none;
+    color: var(--zen-fg-muted);
+  }
+  .btn-ghost:hover:not(:disabled) { background: var(--zen-interactive-bg); color: var(--zen-fg); border-color: transparent; }
+  .btn-danger { color: var(--zen-error-fg); border-color: var(--zen-border); }
+  .btn-danger:hover:not(:disabled) { background: var(--zen-error-bg); border-color: var(--zen-error); }
+  .btn-sm { height: 30px; padding: 0 10px; font-size: 13px; }
+
+  .input, .textarea, .select {
+    width: 100%;
+    border: 1px solid var(--zen-border);
+    border-radius: var(--zen-radius);
+    background: var(--zen-surface);
+    color: var(--zen-fg);
+    padding: 0 12px;
+    height: 36px;
+    box-shadow: var(--zen-shadow-xs);
+    transition: border-color 150ms var(--zen-ease), box-shadow 150ms var(--zen-ease);
+  }
+  .textarea {
+    height: auto;
+    min-height: 112px;
+    padding: 8px 12px;
+    resize: vertical;
+    line-height: 1.5;
+  }
+  .input:hover:not(:disabled), .textarea:hover:not(:disabled), .select:hover:not(:disabled) {
+    border-color: var(--zen-border-strong);
+  }
+  .input:focus, .textarea:focus, .select:focus {
+    outline: none;
+    border-color: var(--zen-primary);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--zen-focus-ring) 35%, transparent);
+  }
+  .input:disabled, .textarea:disabled, .select:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+    background: var(--zen-surface-sunken);
+  }
+  .select {
+    appearance: none;
+    padding-right: 32px;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23737373' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 10px center;
+    cursor: pointer;
+  }
+
+  /* 定制 Switch（纯开关无文字冗余） */
+  .switch {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    width: 36px;
+    height: 20px;
+    flex-shrink: 0;
+    cursor: pointer;
+  }
+  .switch input {
+    position: absolute;
+    opacity: 0;
+    width: 0;
+    height: 0;
+  }
+  .switch-track {
+    width: 36px;
+    height: 20px;
+    border-radius: 9999px;
+    background: var(--zen-interactive-bg-hover);
+    border: 1px solid var(--zen-border);
+    transition: background-color 200ms var(--zen-ease), border-color 200ms var(--zen-ease);
+    position: relative;
+  }
+  .switch-thumb {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 14px;
+    height: 14px;
+    border-radius: 9999px;
+    background: #ffffff;
+    box-shadow: var(--zen-shadow-xs);
+    transition: transform 300ms var(--zen-ease-spring);
+  }
+  .switch input:checked + .switch-track {
+    background: var(--zen-primary);
+    border-color: var(--zen-primary);
+  }
+  .switch input:checked + .switch-track .switch-thumb {
+    transform: translateX(16px);
+  }
+  .switch input:focus-visible + .switch-track {
+    outline: 2px solid var(--zen-primary);
+    outline-offset: 2px;
+  }
+
+  /* 定制 Checkbox (16x16px, 4px 圆角, stroke-dashoffset) */
+  .checkbox-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+    user-select: none;
+  }
+  .checkbox-wrap input {
+    position: absolute;
+    opacity: 0;
+    width: 0;
+    height: 0;
+  }
+  .checkbox-box {
+    width: 16px;
+    height: 16px;
+    border-radius: 4px;
+    border: 1px solid var(--zen-border-strong);
+    background: var(--zen-surface);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: background-color 150ms var(--zen-ease), border-color 150ms var(--zen-ease);
+    flex-shrink: 0;
+  }
+  .checkbox-box svg {
+    width: 12px;
+    height: 12px;
+    stroke: #ffffff;
+    stroke-width: 2.5;
+    fill: none;
+    stroke-dasharray: 18;
+    stroke-dashoffset: 18;
+    transition: stroke-dashoffset 280ms var(--zen-ease-out);
+  }
+  .checkbox-wrap input:checked + .checkbox-box {
+    background: var(--zen-primary);
+    border-color: var(--zen-primary);
+  }
+  .checkbox-wrap input:checked + .checkbox-box svg {
+    stroke-dashoffset: 0;
+  }
+  .checkbox-wrap input:focus-visible + .checkbox-box {
+    outline: 2px solid var(--zen-primary);
+    outline-offset: 2px;
+  }
+  .checkbox-wrap input:disabled + .checkbox-box {
+    opacity: 0.5;
+    cursor: not-allowed;
+    background: var(--zen-surface-sunken);
+  }
+
+  /* 内联指标带（禁用 4 格独立 KPI 卡，单行横滑） */
+  .metric-strip {
+    display: flex;
+    align-items: center;
+    gap: 20px;
+    padding: 10px 20px;
+    border-bottom: 1px solid var(--zen-border-muted);
+    background: var(--zen-surface-raised);
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .metric-strip::-webkit-scrollbar { display: none; }
+  .metric-item {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .metric-label {
+    font-size: 12px;
+    color: var(--zen-fg-muted);
+  }
+  .metric-val {
+    font-size: 14px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* 页面视图容器与 page-side-by-side 过渡 */
+  .view-body {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    animation: page-in 200ms var(--zen-ease-out);
+  }
+  @keyframes page-in {
+    from { opacity: 0; transform: translateX(8px); }
+    to { opacity: 1; transform: translateX(0); }
+  }
+
+  /* 三栏分诊工作区：中栏队列 + 右栏详情 */
+  .triage-split {
+    display: grid;
+    grid-template-columns: minmax(320px, 1.05fr) minmax(300px, 1fr);
+    flex: 1;
+    min-height: 520px;
+  }
+  .queue-pane {
+    border-right: 1px solid var(--zen-border-muted);
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .pane-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--zen-border-muted);
+    flex-wrap: wrap;
+  }
+  .queue-list {
+    flex: 1;
+    overflow-y: auto;
+  }
+  .queue-row {
+    width: 100%;
+    text-align: left;
+    border: none;
+    border-bottom: 1px solid var(--zen-border-muted);
+    background: transparent;
+    padding: 12px 16px;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    transition: background-color 150ms var(--zen-ease);
+  }
+  .queue-row:hover { background: var(--zen-surface-raised); }
+  .queue-row.active {
+    background: var(--zen-surface-sunken);
+    box-shadow: inset 3px 0 0 var(--zen-primary);
+  }
+  .queue-row-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .queue-chat {
+    font-weight: 600;
+    font-size: 13px;
+    color: var(--zen-fg);
+    word-break: break-word;
+  }
+  .queue-time {
+    font-size: 12px;
+    color: var(--zen-fg-muted);
+    font-variant-numeric: tabular-nums;
+    flex-shrink: 0;
+  }
+  .queue-snippet {
+    font-size: 13px;
+    color: var(--zen-fg-muted);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .queue-meta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--zen-fg-muted);
+  }
+
+  .tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 1px 7px;
+    border-radius: 9999px;
+    font-size: 12px;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+  .tag-strong { background: var(--zen-info-bg); color: var(--zen-info-fg); }
+  .tag-weak { background: var(--zen-surface-sunken); color: var(--zen-fg-muted); }
+  .tag-ok { background: var(--zen-success-bg); color: var(--zen-success-fg); }
+  .tag-err { background: var(--zen-error-bg); color: var(--zen-error-fg); }
+  .tag-warn { background: var(--zen-warning-bg); color: var(--zen-warning-fg); }
+
+  .detail-pane {
+    padding: 24px 28px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+  .detail-title {
+    margin: 0;
+    font-size: 18px;
+    font-weight: 600;
+    line-height: 1.4;
+    word-break: break-word;
+  }
+  .detail-body {
+    padding: 14px 16px;
+    border-radius: var(--zen-radius-lg);
+    background: var(--zen-surface-raised);
+    border: 1px solid var(--zen-border-muted);
+    white-space: pre-wrap;
+    word-break: break-word;
+    line-height: 1.6;
+  }
+  .kv-grid {
+    display: grid;
+    grid-template-columns: 84px 1fr;
+    gap: 8px 12px;
+    font-size: 13px;
+  }
+  .kv-k { color: var(--zen-fg-muted); }
+  .kv-v { font-weight: 500; word-break: break-all; }
+
+  .copy-cell {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+    padding: 3px 6px;
+    margin: -3px -6px;
+    border-radius: var(--zen-radius);
+    border: none;
+    background: transparent;
+    color: var(--zen-primary);
+    font-size: 13px;
+    text-align: left;
+    word-break: break-all;
+    transition: background-color 150ms var(--zen-ease);
+  }
+  .copy-cell:hover { background: var(--zen-surface-sunken); }
+  .copy-cell svg { width: 14px; height: 14px; flex-shrink: 0; }
+
+  /* 常规表单与列表容器 */
+  .content-pad {
+    padding: 20px 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+    max-width: 960px;
+  }
+  .section-block {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding-bottom: 20px;
+    border-bottom: 1px solid var(--zen-border-muted);
+  }
+  .section-block:last-child { border-bottom: none; padding-bottom: 0; }
+  .section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .section-title {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 600;
+  }
+  .section-desc {
+    margin: 0;
+    font-size: 13px;
+    color: var(--zen-fg-muted);
+  }
+
+  .field-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 12px 16px;
+  }
+  .field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .field-label {
+    font-size: 13px;
+    font-weight: 500;
+  }
+  .field-hint {
+    font-size: 12px;
+    color: var(--zen-fg-muted);
+  }
+
+  /* 表格：去边框嵌套，发丝线分隔 */
+  .data-table {
+    width: 100%;
+    border-collapse: collapse;
+  }
+  .data-table th {
+    text-align: left;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--zen-fg-muted);
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--zen-border-muted);
+  }
+  .data-table td {
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--zen-border-muted);
+    vertical-align: middle;
+  }
+  .data-table tr:hover td { background: var(--zen-surface-raised); }
+
+  /* 渠道分类 tabs-sliding */
+  .seg-tabs {
+    position: relative;
+    display: inline-flex;
+    padding: 3px;
+    background: var(--zen-surface-sunken);
+    border: 1px solid var(--zen-border-muted);
+    border-radius: var(--zen-radius-lg);
+    gap: 2px;
+  }
+  .seg-slider {
+    position: absolute;
+    top: 3px;
+    bottom: 3px;
+    left: 3px;
+    border-radius: var(--zen-radius);
+    background: var(--zen-surface);
+    box-shadow: var(--zen-shadow-xs);
+    transition: transform 250ms var(--zen-ease-out), width 250ms var(--zen-ease-out);
+    pointer-events: none;
+  }
+  .seg-tab {
+    position: relative;
+    z-index: 1;
+    border: none;
+    background: transparent;
+    padding: 0 12px;
+    height: 30px;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--zen-fg-muted);
+    cursor: pointer;
+    border-radius: var(--zen-radius);
+    transition: color 150ms var(--zen-ease);
+  }
+  .seg-tab.active { color: var(--zen-fg); font-weight: 600; }
+
+  .channel-catalog {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+    gap: 10px;
+  }
+  .catalog-card {
+    border: 1px solid var(--zen-border-muted);
+    background: var(--zen-surface);
+    border-radius: var(--zen-radius-lg);
+    padding: 12px 14px;
+    text-align: left;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    transition: border-color 150ms var(--zen-ease), background-color 150ms var(--zen-ease);
+  }
+  .catalog-card:hover {
+    border-color: var(--zen-primary);
+    background: var(--zen-surface-raised);
+  }
+  .catalog-name { font-weight: 600; font-size: 13px; }
+  .catalog-desc { font-size: 12px; color: var(--zen-fg-muted); line-height: 1.4; }
+
+  .channel-list {
+    display: flex;
+    flex-direction: column;
+    border: 1px solid var(--zen-border-muted);
+    border-radius: var(--zen-radius-lg);
+    overflow: hidden;
+  }
+  .channel-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 14px;
+    border-bottom: 1px solid var(--zen-border-muted);
+    flex-wrap: wrap;
+  }
+  .channel-row:last-child { border-bottom: none; }
+  .channel-info {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    flex: 1;
+  }
+  .channel-title-line {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .channel-name { font-weight: 600; font-size: 14px; }
+  .channel-detail { font-size: 12px; color: var(--zen-fg-muted); }
+  .channel-ops {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
+  /* 提示条（无圆角竖线，纯 1px 细边） */
+  .notice {
+    padding: 10px 14px;
+    border-radius: var(--zen-radius);
+    border: 1px solid var(--zen-border-muted);
+    background: var(--zen-surface-sunken);
+    font-size: 13px;
+    line-height: 1.5;
+  }
+  .notice-warn { background: var(--zen-warning-bg); color: var(--zen-warning-fg); border-color: color-mix(in srgb, var(--zen-warning) 35%, transparent); }
+  .notice-err { background: var(--zen-error-bg); color: var(--zen-error-fg); border-color: color-mix(in srgb, var(--zen-error) 35%, transparent); }
+  .notice-ok { background: var(--zen-success-bg); color: var(--zen-success-fg); border-color: color-mix(in srgb, var(--zen-success) 35%, transparent); }
+
+  /* 空态与加载态 */
+  .empty-box {
+    padding: 40px 20px;
+    text-align: center;
+    color: var(--zen-fg-muted);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+  }
+  .empty-title { font-weight: 600; color: var(--zen-fg); font-size: 14px; }
+  .empty-desc { font-size: 13px; max-width: 340px; }
+
+  .qr-box {
+    width: 196px;
+    height: 196px;
+    border-radius: var(--zen-radius-lg);
+    border: 1px solid var(--zen-border-muted);
+    background: #ffffff;
+    display: grid;
+    place-items: center;
+    overflow: hidden;
+    padding: 8px;
+  }
+  .qr-box img { width: 100%; height: 100%; object-fit: contain; }
+
+  /* Modal 对称入场与退场 */
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.45);
+    z-index: 9998;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 200ms ease-out;
+  }
+  .modal-backdrop.open {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .modal-card {
+    width: 100%;
+    max-width: 480px;
+    max-height: 88vh;
+    overflow-y: auto;
+    background: var(--zen-surface);
+    border: 1px solid var(--zen-border-muted);
+    border-radius: var(--zen-radius-xl);
+    box-shadow: var(--zen-shadow-xl);
+    padding: 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    transform: scale(0.92);
+    opacity: 0;
+    transition: transform 250ms var(--zen-ease-modal), opacity 200ms ease-out;
+  }
+  .modal-backdrop.open .modal-card {
+    transform: scale(1);
+    opacity: 1;
+  }
+  .modal-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .modal-title { margin: 0; font-size: 16px; font-weight: 600; }
+  .modal-foot {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding-top: 6px;
+  }
+
+  /* Toast 对称入场与退场 */
+  .toast-wrap {
+    position: fixed;
+    right: 20px;
+    bottom: 20px;
+    z-index: 10001;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    pointer-events: none;
+  }
+  .toast {
+    background: var(--zen-surface-inverted);
+    color: var(--zen-surface);
+    padding: 10px 14px;
+    border-radius: var(--zen-radius);
+    box-shadow: var(--zen-shadow-lg);
+    font-size: 13px;
+    font-weight: 500;
+    max-width: 340px;
+    opacity: 0;
+    transform: translateY(12px) scale(0.97);
+    transition: transform 250ms var(--zen-ease-out), opacity 250ms var(--zen-ease-out);
+  }
+  .toast.show { opacity: 1; transform: translateY(0) scale(1); }
+  .toast.err { background: var(--zen-error); color: #ffffff; }
+
+  /* error-state-shake 动效 */
+  @keyframes error-shake {
+    0%, 100% { transform: translateX(0); }
+    20% { transform: translateX(-6px); }
+    45% { transform: translateX(6px); }
+    70% { transform: translateX(-4px); }
+    85% { transform: translateX(3px); }
+  }
+  .shake { animation: error-shake 320ms var(--zen-ease-out); }
+
+  /* 移动端抽屉遮罩 */
+  .drawer-backdrop {
+    display: none;
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.45);
+    z-index: 40;
+  }
+  .drawer-backdrop.open { display: block; }
+
+  @media (max-width: 880px) {
+    .triage-split {
+      grid-template-columns: 1fr;
+    }
+    .queue-pane {
+      border-right: none;
+      border-bottom: 1px solid var(--zen-border-muted);
+    }
+    .triage-split.detail-open .queue-pane { display: none; }
+    .triage-split:not(.detail-open) .detail-pane { display: none; }
+  }
+
+  @media (max-width: 768px) {
+    .app-shell {
+      flex-direction: column;
+      padding: 0;
+      gap: 0;
+    }
+    .sidebar {
+      position: fixed;
+      left: 0;
+      top: 0;
+      bottom: 0;
+      height: 100vh;
+      border-radius: 0;
+      transform: translateX(-105%);
+      transition: transform 250ms var(--zen-ease-out);
+      z-index: 50;
+    }
+    .sidebar.open { transform: translateX(0); }
+    .channel-row { flex-direction: column; align-items: stretch; gap: 10px; }
+    .channel-title-line { flex-wrap: nowrap; }
+    .channel-ops { justify-content: flex-end; }
+    .main-stage {
+      border-radius: 0;
+      border: none;
+      min-height: 100vh;
+    }
+    .mobile-bar { display: flex; }
+    .stage-header { padding: 12px 14px; }
+    .metric-strip { padding: 8px 14px; }
+    .content-pad { padding: 14px; }
+    .detail-pane { padding: 16px 14px; }
+    .input, .textarea, .select { font-size: 16px; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.001ms !important;
+      transition-duration: 0.001ms !important;
+    }
+  }
+</style>
+</head>
+<body>
+<div class="app-shell">
+  <div class="drawer-backdrop" id="drawerBackdrop"></div>
+
+  <aside class="sidebar" id="sidebar" aria-label="主导航">
+    <div class="brand">
+      <div class="brand-mark">TG</div>
+      <div class="brand-name">TGScoop</div>
+    </div>
+
+    <nav class="nav-list" id="navList">
+      <button class="nav-item active" data-view="hits">
+        <span class="nav-left">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
+          <span>命中队列</span>
+        </span>
+        <span class="nav-badge" id="badgeHits">0</span>
+      </button>
+      <button class="nav-item" data-view="rules">
+        <span class="nav-left">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>
+          <span>监听规则</span>
+        </span>
+      </button>
+      <button class="nav-item" data-view="groups">
+        <span class="nav-left">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+          <span>群聊范围</span>
+        </span>
+        <span class="nav-badge" id="badgeGroups">0</span>
+      </button>
+      <button class="nav-item" data-view="channels">
+        <span class="nav-left">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+          <span>推送渠道</span>
+        </span>
+        <span class="nav-badge" id="badgeChannels">0</span>
+      </button>
+      <button class="nav-item" data-view="account">
+        <span class="nav-left">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span>账号与定时</span>
+        </span>
+      </button>
+    </nav>
+
+    <div class="sidebar-footer">
+      <button class="tg-pill" id="tgStatusPill" title="前往账号与定时">
+        <span class="dot" id="tgDot"></span>
+        <span class="tg-pill-text" id="tgPillText">检查连接状态...</span>
+      </button>
+      <div class="theme-row">
+        <span style="font-size:12px;color:var(--zen-fg-muted)">外观</span>
+        <button class="theme-btn" id="themeBtn" aria-label="切换亮暗主题">
+          <span class="theme-icon-wrap" id="themeIcon"></span>
+          <span id="themeLabel">浅色</span>
+        </button>
+      </div>
+    </div>
+  </aside>
+
+  <main class="main-stage">
+    <div class="mobile-bar">
+      <button class="btn btn-sm" id="menuBtn" aria-label="打开导航">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+        <span>TGScoop</span>
+      </button>
+    </div>
+
+    <header class="stage-header">
+      <h1 class="stage-title" id="stageTitle">命中队列</h1>
+      <div class="stage-actions" id="stageActions"></div>
+    </header>
+
+    <div id="viewMount" class="view-body"></div>
+  </main>
+</div>
+
+<!-- 通用弹窗 -->
+<div class="modal-backdrop" id="modalBackdrop" aria-hidden="true">
+  <div class="modal-card" id="modalCard" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal-head">
+      <h2 class="modal-title" id="modalTitle">弹窗</h2>
+      <button class="btn btn-ghost btn-sm" id="modalCloseBtn" aria-label="关闭弹窗">✕</button>
+    </div>
+    <div id="modalBody"></div>
+    <div class="modal-foot" id="modalFoot"></div>
+  </div>
+</div>
+
+<div class="toast-wrap" id="toastWrap"></div>
+
+<script>
+const $ = (s, root = document) => root.querySelector(s);
+const $$ = (s, root = document) => Array.from(root.querySelectorAll(s));
+
+const STATE = {
+  view: "hits",
+  data: null,
+  hits: [],
+  hitsFilter: "all",
+  selectedHitId: null,
+  mobileDetailOpen: false,
+  groups: [],
+  groupQuery: "",
+  channelCat: "workplace",
+  qrTimer: null,
+};
+
+const VIEW_TITLES = {
+  hits: "命中队列",
+  rules: "监听规则",
+  groups: "群聊范围",
+  channels: "推送渠道",
+  account: "账号与定时",
+};
+
+function esc(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function fmtTs(ts) {
+  if (!ts) return "—";
+  const d = new Date(ts * 1000);
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function toast(msg, isErr = false) {
+  const el = document.createElement("div");
+  el.className = "toast" + (isErr ? " err" : "");
+  el.textContent = msg;
+  $("#toastWrap").appendChild(el);
+  requestAnimationFrame(() => el.classList.add("show"));
+  setTimeout(() => {
+    el.classList.remove("show");
+    setTimeout(() => el.remove(), 260);
+  }, 2800);
+}
+
+async function api(url, opts = {}) {
+  const res = await fetch(url, {
+    headers: { "Content-Type": "application/json" },
+    ...opts,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || `请求失败 (${res.status})`);
+  }
+  return data;
+}
+
+/* 主题切换 + icon-swap */
+function applyTheme(theme) {
+  document.documentElement.setAttribute("data-theme", theme);
+  localStorage.setItem("tgscoop_theme", theme);
+  const isDark = theme === "dark";
+  $("#themeLabel").textContent = isDark ? "深色" : "浅色";
+  $("#themeIcon").innerHTML = isDark
+    ? `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>`
+    : `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>`;
+}
+
+$("#themeBtn").addEventListener("click", () => {
+  const btn = $("#themeBtn");
+  btn.classList.add("swapping");
+  const cur = document.documentElement.getAttribute("data-theme") || "light";
+  applyTheme(cur === "dark" ? "light" : "dark");
+  setTimeout(() => btn.classList.remove("swapping"), 230);
+});
+
+/* 侧栏抽屉 */
+function closeDrawer() {
+  $("#sidebar").classList.remove("open");
+  $("#drawerBackdrop").classList.remove("open");
+}
+$("#menuBtn").addEventListener("click", () => {
+  $("#sidebar").classList.add("open");
+  $("#drawerBackdrop").classList.add("open");
+});
+$("#drawerBackdrop").addEventListener("click", closeDrawer);
+
+/* 弹窗控制 */
+function openModal({ title, bodyHtml, footHtml }) {
+  $("#modalTitle").textContent = title;
+  $("#modalBody").innerHTML = bodyHtml;
+  $("#modalFoot").innerHTML = footHtml || "";
+  const bd = $("#modalBackdrop");
+  bd.setAttribute("aria-hidden", "false");
+  bd.classList.add("open");
+}
+function closeModal() {
+  const bd = $("#modalBackdrop");
+  bd.classList.remove("open");
+  bd.setAttribute("aria-hidden", "true");
+}
+$("#modalCloseBtn").addEventListener("click", closeModal);
+$("#modalBackdrop").addEventListener("click", (e) => {
+  if (e.target === $("#modalBackdrop")) closeModal();
+});
+
+function confirmModal(title, message, confirmText = "确认") {
+  return new Promise((resolve) => {
+    openModal({
+      title,
+      bodyHtml: `<p style="margin:0;color:var(--zen-fg-muted)">${esc(message)}</p>`,
+      footHtml: `
+        <button class="btn" id="cfmCancel">取消</button>
+        <button class="btn btn-danger" id="cfmOk">${esc(confirmText)}</button>
+      `,
+    });
+    $("#cfmCancel").onclick = () => { closeModal(); resolve(false); };
+    $("#cfmOk").onclick = () => { closeModal(); resolve(true); };
+  });
+}
+
+/* 复制反馈 icon-swap */
+async function copyText(text, btnEl) {
+  try {
+    await navigator.clipboard.writeText(text);
+    const svg = btnEl.querySelector("svg");
+    if (svg) {
+      const old = svg.outerHTML;
+      svg.outerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="var(--zen-success)" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>`;
+      setTimeout(() => {
+        const cur = btnEl.querySelector("svg");
+        if (cur) cur.outerHTML = old;
+      }, 1200);
+    }
+    toast("已复制");
+  } catch {
+    toast("复制失败，请手动复制", true);
+  }
+}
+
+function shakeEl(el) {
+  if (!el) return;
+  el.classList.remove("shake");
+  void el.offsetWidth;
+  el.classList.add("shake");
+}
+
+/* 导航与 URL Hash 同步 */
+function switchView(view, pushHash = true) {
+  if (!VIEW_TITLES[view]) view = "hits";
+  STATE.view = view;
+  if (pushHash) location.hash = view;
+  localStorage.setItem("tgscoop_view", view);
+  $$(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.view === view));
+  $("#stageTitle").textContent = VIEW_TITLES[view];
+  closeDrawer();
+  renderView();
+}
+
+$$(".nav-item").forEach((b) => b.addEventListener("click", () => switchView(b.dataset.view)));
+$("#tgStatusPill").addEventListener("click", () => switchView("account"));
+
+/* 加载全量状态 */
+async function loadState() {
+  const [state, hits, groups] = await Promise.all([
+    api("/api/state"),
+    api("/api/hits?limit=60"),
+    api("/api/groups?q=" + encodeURIComponent(STATE.groupQuery)),
+  ]);
+  STATE.data = state;
+  STATE.hits = hits;
+  STATE.groups = groups;
+  if (!STATE.selectedHitId && hits.length) {
+    STATE.selectedHitId = hits[0].id;
+  }
+  updateSidebarBadges();
+}
+
+function updateSidebarBadges() {
+  const d = STATE.data;
+  if (!d) return;
+  $("#badgeHits").textContent = String(STATE.hits.length);
+  $("#badgeGroups").textContent = `${d.scan.groups_enabled}/${d.scan.groups_total}`;
+  const enCh = (d.notify.channels || []).filter((c) => c.enabled).length;
+  $("#badgeChannels").textContent = String(enCh);
+
+  const dot = $("#tgDot");
+  const txt = $("#tgPillText");
+  dot.className = "dot";
+  if (d.auth.ok) {
+    dot.classList.add("ok");
+    txt.textContent = d.auth.user || "已连接 Telegram";
+  } else if (d.login.state === "waiting" || d.login.state === "password_required") {
+    dot.classList.add("warn");
+    txt.textContent = "等待登录完成";
+  } else {
+    dot.classList.add("err");
+    txt.textContent = "未登录 Telegram";
+  }
+}
+
+async function runManualScan(btn) {
+  if (btn) btn.disabled = true;
+  try {
+    const res = await api("/api/scan", { method: "POST", body: "{}" });
+    toast(res.new_count ? `扫描完成，新增 ${res.new_count} 条命中` : "扫描完成，暂无新命中");
+    await loadState();
+    renderView();
+  } catch (e) {
+    toast(e.message, true);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+/* mobile-bar 仅保留导航触发器，操作按钮统一由 stage-header 承接 */
+
+function renderView() {
+  const actions = $("#stageActions");
+  const mount = $("#viewMount");
+  actions.innerHTML = "";
+  if (!STATE.data) {
+    mount.innerHTML = `<div class="empty-box"><div class="empty-title">正在读取状态...</div></div>`;
+    return;
+  }
+  if (STATE.view === "hits") renderHitsView(actions, mount);
+  else if (STATE.view === "rules") renderRulesView(actions, mount);
+  else if (STATE.view === "groups") renderGroupsView(actions, mount);
+  else if (STATE.view === "channels") renderChannelsView(actions, mount);
+  else if (STATE.view === "account") renderAccountView(actions, mount);
+}
+
+/* 1. 命中队列（内联指标带 + 双栏分诊队列） */
+function renderHitsView(actions, mount) {
+  const d = STATE.data;
+  const scanBtn = document.createElement("button");
+  scanBtn.className = "btn btn-primary";
+  scanBtn.textContent = "立即扫描";
+  scanBtn.onclick = () => runManualScan(scanBtn);
+  actions.appendChild(scanBtn);
+
+  const filtered = STATE.hits.filter((h) => STATE.hitsFilter === "all" || h.level === STATE.hitsFilter);
+  const selected = filtered.find((h) => h.id === STATE.selectedHitId) || filtered[0] || null;
+  if (selected) STATE.selectedHitId = selected.id;
+
+  const stripHtml = `
+    <div class="metric-strip">
+      <div class="metric-item"><span class="metric-label">队列条数</span><span class="metric-val">${STATE.hits.length}</span></div>
+      <div class="metric-item"><span class="metric-label">启用群聊</span><span class="metric-val">${d.scan.groups_enabled}/${d.scan.groups_total}</span></div>
+      <div class="metric-item"><span class="metric-label">最近扫描</span><span class="metric-val">${fmtTs(d.scan.last_ok_at)}</span></div>
+      <div class="metric-item"><span class="metric-label">下次自动</span><span class="metric-val">${fmtTs(d.schedule.next_scan_at)}</span></div>
+    </div>
+  `;
+
+  const rowsHtml = filtered.length
+    ? filtered.map((h) => `
+        <button class="queue-row ${selected && h.id === selected.id ? "active" : ""}" data-hit-id="${h.id}">
+          <div class="queue-row-top">
+            <span class="queue-chat">${esc(h.chat_title || "未知群聊")}</span>
+            <span class="queue-time">${fmtTs(h.date)}</span>
+          </div>
+          <div class="queue-snippet">${esc(h.text || "")}</div>
+          <div class="queue-meta">
+            <span class="tag ${h.level === "strong" ? "tag-strong" : "tag-weak"}">${h.level === "strong" ? "强意向" : "弱意向"}</span>
+            <span>${esc(h.sender_name || (h.sender_username ? "@" + h.sender_username : "群成员"))}</span>
+          </div>
+        </button>
+      `).join("")
+    : `<div class="empty-box">
+         <div class="empty-title">暂无命中消息</div>
+         <div class="empty-desc">确认已登录 Telegram 并勾选监听群聊后，点击右上角「立即扫描」或等待自动调度。</div>
+       </div>`;
+
+  const tgClients = ((STATE.data.telegram || {}).tg_clients) || [];
+  const defaultClientId = ((STATE.data.telegram || {}).tg_client) || "";
+  const defaultClientObj = tgClients.find((c) => c.id === defaultClientId);
+
+  const detailHtml = selected
+    ? `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+        <span class="tag ${selected.level === "strong" ? "tag-strong" : "tag-weak"}">${selected.level === "strong" ? "强意向命中" : "弱意向命中"}</span>
+        ${STATE.mobileDetailOpen ? `<button class="btn btn-sm" id="backQueueBtn">← 返回队列</button>` : ""}
+      </div>
+      <h2 class="detail-title">${esc(selected.chat_title || "未知群聊")}</h2>
+      <div class="detail-body">${esc(selected.text || "")}</div>
+      <div class="kv-grid">
+        <div class="kv-k">发送人</div>
+        <div class="kv-v">${esc(selected.sender_name || "—")} ${selected.sender_username ? `(@${esc(selected.sender_username)})` : ""}</div>
+        <div class="kv-k">消息时间</div>
+        <div class="kv-v">${fmtTs(selected.date)}</div>
+        <div class="kv-k">命中规则</div>
+        <div class="kv-v" style="font-family:var(--zen-mono);font-size:12px">${esc(selected.pattern || "—")}</div>
+        ${selected.link ? `
+          <div class="kv-k">原消息链接</div>
+          <div class="kv-v" style="display:flex;flex-direction:column;gap:8px;align-items:flex-start">
+            <button class="copy-cell" id="copyLinkBtn" title="点击复制链接">
+              <span>${esc(selected.link)}</span>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+            </button>
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              <button class="btn btn-sm btn-primary" id="openLinkBtn">${defaultClientObj ? `在 ${esc(defaultClientObj.name)} 中打开` : "打开原消息"}</button>
+              ${tgClients.map((c) => c.id === defaultClientId ? "" : `<button class="btn btn-sm" data-open-client="${esc(c.id)}">用 ${esc(c.name)} 打开</button>`).join("")}
+            </div>
+          </div>
+        ` : ""}
+      </div>
+    `
+    : `<div class="empty-box"><div class="empty-title">选择一条命中查看详情</div><div class="empty-desc">点击左侧列表中的消息，可查看完整上下文、触发规则与原消息链接。</div></div>`;
+
+  mount.innerHTML = `
+    ${stripHtml}
+    <div class="triage-split ${STATE.mobileDetailOpen ? "detail-open" : ""}">
+      <div class="queue-pane">
+        <div class="pane-toolbar">
+          <button class="btn btn-sm ${STATE.hitsFilter === "all" ? "btn-primary" : ""}" data-filter="all">全部 (${STATE.hits.length})</button>
+          <button class="btn btn-sm ${STATE.hitsFilter === "strong" ? "btn-primary" : ""}" data-filter="strong">强意向</button>
+          <button class="btn btn-sm ${STATE.hitsFilter === "weak" ? "btn-primary" : ""}" data-filter="weak">弱意向</button>
+        </div>
+        <div class="queue-list">${rowsHtml}</div>
+      </div>
+      <div class="detail-pane">${detailHtml}</div>
+    </div>
+  `;
+
+  $$("[data-filter]", mount).forEach((b) => {
+    b.onclick = () => {
+      STATE.hitsFilter = b.dataset.filter;
+      STATE.mobileDetailOpen = false;
+      renderView();
+    };
+  });
+  $$("[data-hit-id]", mount).forEach((b) => {
+    b.onclick = () => {
+      STATE.selectedHitId = Number(b.dataset.hitId);
+      STATE.mobileDetailOpen = true;
+      renderView();
+    };
+  });
+  if ($("#backQueueBtn", mount)) {
+    $("#backQueueBtn", mount).onclick = () => {
+      STATE.mobileDetailOpen = false;
+      renderView();
+    };
+  }
+  if ($("#copyLinkBtn", mount)) {
+    $("#copyLinkBtn", mount).onclick = (e) => copyText(selected.link, e.currentTarget);
+  }
+  const openInClient = async (client) => {
+    try {
+      const res = await api("/api/open-link", {
+        method: "POST",
+        body: JSON.stringify({ link: selected.link, ...(client !== undefined ? { client } : {}) }),
+      });
+      toast(`已通过 ${res.client || "客户端"} 打开`);
+    } catch (e) {
+      toast(e.message, true);
+    }
+  };
+  if ($("#openLinkBtn", mount)) {
+    $("#openLinkBtn", mount).onclick = () => openInClient(undefined);
+  }
+  $$("[data-open-client]", mount).forEach((b) => {
+    b.onclick = () => openInClient(b.dataset.openClient);
+  });
+}
+
+/* 2. 监听规则 */
+function renderRulesView(actions, mount) {
+  const intent = STATE.data.intent || {};
+  const dirs = new Set(intent.directions || ["buy"]);
+  const saveBtn = document.createElement("button");
+  saveBtn.className = "btn btn-primary";
+  saveBtn.textContent = "保存规则";
+  actions.appendChild(saveBtn);
+
+  mount.innerHTML = `
+    <div class="content-pad" id="rulesForm">
+      <div class="section-block">
+        <div class="section-head">
+          <div>
+            <h2 class="section-title">意向方向</h2>
+            <p class="section-desc">决定监听求购类、出售类或双向消息。</p>
+          </div>
+        </div>
+        <div style="display:flex;gap:18px;flex-wrap:wrap">
+          <label class="checkbox-wrap">
+            <input type="checkbox" id="dirBuy" ${dirs.has("buy") ? "checked" : ""}>
+            <span class="checkbox-box"><svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg></span>
+            <span>求购 / 寻找（买方意向）</span>
+          </label>
+          <label class="checkbox-wrap">
+            <input type="checkbox" id="dirSell" ${dirs.has("sell") ? "checked" : ""}>
+            <span class="checkbox-box"><svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg></span>
+            <span>出售 / 转让（卖方意向）</span>
+          </label>
+        </div>
+      </div>
+
+      <div class="section-block">
+        <div class="field-grid">
+          <div class="field">
+            <label class="field-label" for="productTerms">产品 / 目标关键词</label>
+            <textarea class="textarea" id="productTerms" placeholder="每行或逗号分隔，例如：workbuddy, wb">${esc((intent.product_terms || []).join("\n"))}</textarea>
+            <span class="field-hint">至少填写 1 个关键词，英文词会自动匹配词边界。</span>
+          </div>
+          <div class="field">
+            <label class="field-label" for="excludeTerms">排除词（可选）</label>
+            <textarea class="textarea" id="excludeTerms" placeholder="命中这些词的消息直接跳过">${esc((intent.exclude_terms || []).join("\n"))}</textarea>
+            <span class="field-hint">用于过滤广告、接码、教程问答等噪音。</span>
+          </div>
+        </div>
+        <div class="field">
+          <label class="field-label" for="intentNote">补充说明</label>
+          <input class="input" id="intentNote" value="${esc(intent.note || "")}" placeholder="记录本次监听目标的备注信息">
+        </div>
+      </div>
+
+      <div class="section-block">
+        <h2 class="section-title">当前生效规则预览</h2>
+        <pre style="margin:0;padding:12px 14px;border-radius:var(--zen-radius-lg);background:var(--zen-surface-raised);border:1px solid var(--zen-border-muted);font-family:var(--zen-mono);font-size:12px;white-space:pre-wrap;overflow-x:auto">${esc(STATE.data.criteria || "")}</pre>
+      </div>
+    </div>
+  `;
+
+  saveBtn.onclick = async () => {
+    const directions = [];
+    if ($("#dirBuy").checked) directions.push("buy");
+    if ($("#dirSell").checked) directions.push("sell");
+    const product_terms = $("#productTerms").value.split(/[\n,，]+/).map((s) => s.trim()).filter(Boolean);
+    const exclude_terms = $("#excludeTerms").value.split(/[\n,，]+/).map((s) => s.trim()).filter(Boolean);
+    if (!directions.length || !product_terms.length) {
+      shakeEl($("#rulesForm"));
+      toast("请至少勾选一个方向并填写产品关键词", true);
+      return;
+    }
+    saveBtn.disabled = true;
+    try {
+      await api("/api/intent", {
+        method: "POST",
+        body: JSON.stringify({ directions, product_terms, exclude_terms, note: $("#intentNote").value.trim() }),
+      });
+      toast("监听规则已保存");
+      await loadState();
+      renderView();
+    } catch (e) {
+      shakeEl($("#rulesForm"));
+      toast(e.message, true);
+    } finally {
+      saveBtn.disabled = false;
+    }
+  };
+}
+
+/* 3. 群聊范围 */
+function renderGroupsView(actions, mount) {
+  const syncBtn = document.createElement("button");
+  syncBtn.className = "btn btn-primary";
+  syncBtn.textContent = "同步已加入群聊";
+  actions.appendChild(syncBtn);
+
+  const rows = STATE.groups.length
+    ? STATE.groups.map((g) => `
+        <tr>
+          <td>
+            <div style="font-weight:500;word-break:break-word">${esc(g.title || "未命名群聊")}</div>
+            ${g.username ? `<div style="font-size:12px;color:var(--zen-fg-muted)">@${esc(g.username)}</div>` : ""}
+          </td>
+          <td style="font-family:var(--zen-mono);font-size:12px;color:var(--zen-fg-muted)">${g.chat_id}</td>
+          <td style="text-align:right">
+            <label class="switch" title="${g.enabled ? "已启用监听" : "已停用监听"}">
+              <input type="checkbox" class="grp-toggle" data-id="${g.chat_id}" ${g.enabled ? "checked" : ""} aria-label="切换 ${esc(g.title)} 监听状态">
+              <span class="switch-track"><span class="switch-thumb"></span></span>
+            </label>
+          </td>
+        </tr>
+      `).join("")
+    : `<tr><td colspan="3"><div class="empty-box"><div class="empty-title">暂无群聊记录</div><div class="empty-desc">登录 Telegram 后点击右上角「同步已加入群聊」拉取群列表。</div></div></td></tr>`;
+
+  mount.innerHTML = `
+    <div class="pane-toolbar">
+      <input class="input" id="groupSearch" style="max-width:300px" placeholder="按群名或 @username 搜索..." value="${esc(STATE.groupQuery)}">
+    </div>
+    <div style="overflow-x:auto">
+      <table class="data-table">
+        <thead>
+          <tr><th>群聊名称</th><th>ID</th><th style="text-align:right">监听</th></tr>
+        </thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>
+  `;
+
+  syncBtn.onclick = async () => {
+    syncBtn.disabled = true;
+    try {
+      const res = await api("/api/groups/sync", { method: "POST", body: "{}" });
+      toast(`已同步 ${res.count || 0} 个群聊`);
+      await loadState();
+      renderView();
+    } catch (e) {
+      toast(e.message, true);
+    } finally {
+      syncBtn.disabled = false;
+    }
+  };
+
+  let timer = null;
+  $("#groupSearch", mount).oninput = (e) => {
+    STATE.groupQuery = e.target.value;
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      STATE.groups = await api("/api/groups?q=" + encodeURIComponent(STATE.groupQuery));
+      renderView();
+    }, 220);
+  };
+
+  $$(".grp-toggle", mount).forEach((el) => {
+    el.onchange = async () => {
+      try {
+        await api("/api/groups/toggle", {
+          method: "POST",
+          body: JSON.stringify({ chat_id: Number(el.dataset.id), enabled: el.checked }),
+        });
+        await loadState();
+        updateSidebarBadges();
+      } catch (e) {
+        el.checked = !el.checked;
+        toast(e.message, true);
+      }
+    };
+  });
+}
+
+/* 4. 推送渠道（分类目录 + 清晰状态 + 表单弹窗） */
+function renderChannelsView(actions, mount) {
+  const d = STATE.data;
+  const channels = d.notify.channels || [];
+  const types = d.notify.types || [];
+  const categories = d.notify.categories || [];
+  const catTypes = types.filter((t) => t.category === STATE.channelCat);
+
+  const channelsHtml = channels.length
+    ? `<div class="channel-list">
+        ${channels.map((ch) => `
+          <div class="channel-row">
+            <div class="channel-info">
+              <div class="channel-title-line">
+                <span class="dot ${ch.enabled ? "ok" : ""}"></span>
+                <span class="channel-name">${esc(ch.name)}</span>
+                ${ch.name !== ch.type_label ? `<span class="tag tag-weak">${esc(ch.type_label)}</span>` : ""}
+              </div>
+              <div class="channel-detail">${esc(ch.detail || "")}</div>
+            </div>
+            <div class="channel-ops">
+              <button class="btn btn-sm ch-test" data-id="${esc(ch.id)}">测试</button>
+              <button class="btn btn-sm ch-edit" data-id="${esc(ch.id)}">编辑</button>
+              <button class="btn btn-sm btn-danger ch-del" data-id="${esc(ch.id)}" data-name="${esc(ch.name)}">删除</button>
+              <label class="switch" title="${ch.enabled ? "已启用" : "已停用"}">
+                <input type="checkbox" class="ch-toggle" data-id="${esc(ch.id)}" ${ch.enabled ? "checked" : ""} aria-label="切换 ${esc(ch.name)} 启用状态">
+                <span class="switch-track"><span class="switch-thumb"></span></span>
+              </label>
+            </div>
+          </div>
+        `).join("")}
+      </div>`
+    : `<div class="empty-box"><div class="empty-title">还没有配置通知渠道</div><div class="empty-desc">从下方选择一个渠道类型添加，命中新消息或每日汇总时会自动推送。</div></div>`;
+
+  const lastResults = (d.notify.last_alert_result || []).concat(d.notify.last_digest_result || []);
+  const deliveryHtml = lastResults.length
+    ? `<div class="section-block">
+         <h2 class="section-title">最近投递记录</h2>
+         <div style="display:flex;gap:8px;flex-wrap:wrap">
+           ${lastResults.map((r) => `<span class="tag ${r.ok ? "tag-ok" : "tag-err"}">${esc(r.name)}：${r.ok ? "成功" : esc(r.error || "失败")}</span>`).join("")}
+         </div>
+       </div>`
+    : "";
+
+  mount.innerHTML = `
+    <div class="content-pad">
+      <div class="section-block">
+        <div class="section-head">
+          <div>
+            <h2 class="section-title">已配置的推送渠道 (${channels.length})</h2>
+            <p class="section-desc">自动扫描命中后会并行发送到所有开启的渠道；每条渠道可独立测试或停用。</p>
+          </div>
+        </div>
+        ${channelsHtml}
+      </div>
+
+      ${deliveryHtml}
+
+      <div class="section-block">
+        <div class="section-head">
+          <div>
+            <h2 class="section-title">添加新渠道</h2>
+            <p class="section-desc">按使用场景分类选择，全部基于本地标准库直连或中转，无外部依赖。</p>
+          </div>
+          <div class="seg-tabs" id="catTabs">
+            <div class="seg-slider" id="catSlider"></div>
+            ${categories.map((c) => `<button class="seg-tab ${c.id === STATE.channelCat ? "active" : ""}" data-cat="${esc(c.id)}">${esc(c.label)}</button>`).join("")}
+          </div>
+        </div>
+        <div class="channel-catalog">
+          ${catTypes.map((t) => `
+            <button class="catalog-card" data-add-type="${esc(t.type)}">
+              <div class="catalog-name">+ ${esc(t.label)}</div>
+              <div class="catalog-desc">${esc(t.description)}</div>
+            </button>
+          `).join("")}
+        </div>
+      </div>
+    </div>
+  `;
+
+  /* tabs-sliding 滑块定位 */
+  requestAnimationFrame(() => {
+    const activeTab = $("#catTabs .seg-tab.active", mount);
+    const slider = $("#catSlider", mount);
+    if (activeTab && slider) {
+      slider.style.width = activeTab.offsetWidth + "px";
+      slider.style.transform = `translateX(${activeTab.offsetLeft - 3}px)`;
+    }
+  });
+
+  $$("#catTabs .seg-tab", mount).forEach((b) => {
+    b.onclick = () => {
+      STATE.channelCat = b.dataset.cat;
+      renderView();
+    };
+  });
+
+  $$("[data-add-type]", mount).forEach((b) => {
+    b.onclick = () => openChannelModal(b.dataset.addType, null);
+  });
+
+  $$(".ch-edit", mount).forEach((b) => {
+    b.onclick = () => {
+      const ch = channels.find((x) => x.id === b.dataset.id);
+      if (ch) openChannelModal(ch.type, ch);
+    };
+  });
+
+  $$(".ch-test", mount).forEach((b) => {
+    b.onclick = async () => {
+      b.disabled = true;
+      try {
+        const res = await api("/api/channels/test", { method: "POST", body: JSON.stringify({ id: b.dataset.id }) });
+        if (res.ok) toast("测试消息发送成功");
+        else toast(res.error || "测试发送失败", true);
+      } catch (e) {
+        toast(e.message, true);
+      } finally {
+        b.disabled = false;
+      }
+    };
+  });
+
+  $$(".ch-del", mount).forEach((b) => {
+    b.onclick = async () => {
+      const ok = await confirmModal("删除通知渠道", `确定要删除「${b.dataset.name}」吗？删除后不会再向该渠道推送消息。`, "确认删除");
+      if (!ok) return;
+      try {
+        await api("/api/channels/delete", { method: "POST", body: JSON.stringify({ id: b.dataset.id }) });
+        toast("渠道已删除");
+        await loadState();
+        renderView();
+      } catch (e) {
+        toast(e.message, true);
+      }
+    };
+  });
+
+  $$(".ch-toggle", mount).forEach((el) => {
+    el.onchange = async () => {
+      const ch = channels.find((x) => x.id === el.dataset.id);
+      if (!ch) return;
+      try {
+        await api("/api/channels/save", {
+          method: "POST",
+          body: JSON.stringify({ id: ch.id, type: ch.type, name: ch.name, enabled: el.checked, config: {} }),
+        });
+        await loadState();
+        renderView();
+      } catch (e) {
+        el.checked = !el.checked;
+        toast(e.message, true);
+      }
+    };
+  });
+}
+
+function openChannelModal(chType, existing) {
+  const meta = (STATE.data.notify.types || []).find((t) => t.type === chType);
+  if (!meta) return;
+  const secretsSet = new Set((existing && existing.secrets_set) || []);
+  const fieldsHtml = meta.fields.map((f) => {
+    const val = existing && existing.config ? (existing.config[f.key] || "") : "";
+    const isSecretSaved = f.kind === "password" && secretsSet.has(f.key);
+    const ph = isSecretSaved ? "已保存（留空保持不变）" : (f.placeholder || "");
+    return `
+      <div class="field">
+        <label class="field-label" for="cf_${esc(f.key)}">${esc(f.label)}${f.required && !isSecretSaved ? " *" : ""}</label>
+        <input class="input" id="cf_${esc(f.key)}" type="${f.kind === "password" ? "password" : "text"}" value="${esc(val)}" placeholder="${esc(ph)}">
+        ${f.hint ? `<span class="field-hint">${esc(f.hint)}</span>` : ""}
+      </div>
+    `;
+  }).join("");
+
+  openModal({
+    title: existing ? `编辑 ${meta.label}` : `添加 ${meta.label}`,
+    bodyHtml: `
+      <div class="field-grid" style="grid-template-columns:1fr" id="chModalForm">
+        <div class="field">
+          <label class="field-label" for="cf_name">渠道备注名</label>
+          <input class="input" id="cf_name" value="${esc(existing ? existing.name : meta.label)}">
+        </div>
+        ${fieldsHtml}
+      </div>
+    `,
+    footHtml: `
+      <button class="btn" id="chTestBtn">测试发送</button>
+      <button class="btn btn-primary" id="chSaveBtn">保存渠道</button>
+    `,
+  });
+
+  const collect = () => {
+    const config = {};
+    meta.fields.forEach((f) => {
+      config[f.key] = $(`#cf_${f.key}`).value.trim();
+    });
+    return {
+      id: existing ? existing.id : "",
+      type: chType,
+      name: $("#cf_name").value.trim() || meta.label,
+      enabled: existing ? existing.enabled : true,
+      config,
+    };
+  };
+
+  $("#chTestBtn").onclick = async () => {
+    const btn = $("#chTestBtn");
+    btn.disabled = true;
+    try {
+      const res = await api("/api/channels/test", { method: "POST", body: JSON.stringify(collect()) });
+      if (res.ok) toast("测试消息发送成功");
+      else { shakeEl($("#chModalForm")); toast(res.error || "测试发送失败", true); }
+    } catch (e) {
+      shakeEl($("#chModalForm"));
+      toast(e.message, true);
+    } finally {
+      btn.disabled = false;
+    }
+  };
+
+  $("#chSaveBtn").onclick = async () => {
+    const btn = $("#chSaveBtn");
+    btn.disabled = true;
+    try {
+      await api("/api/channels/save", { method: "POST", body: JSON.stringify(collect()) });
+      closeModal();
+      toast("渠道已保存");
+      await loadState();
+      renderView();
+    } catch (e) {
+      shakeEl($("#chModalForm"));
+      toast(e.message, true);
+    } finally {
+      btn.disabled = false;
+    }
+  };
+}
+
+/* 5. 账号与定时（防踢配置、扫码/2FA、抓取频率） */
+function renderAccountView(actions, mount) {
+  const d = STATE.data;
+  const tg = d.telegram || {};
+  const login = d.login || {};
+  const sched = d.schedule || {};
+
+  let loginArea = "";
+  if (d.auth.ok) {
+    loginArea = `
+      <div class="notice notice-ok" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+        <div>已登录账号：<strong>${esc(d.auth.user)}</strong>（设备标识：<code>${esc(tg.device_model)}</code>）</div>
+        <button class="btn btn-sm btn-danger" id="tgLogoutBtn">退出当前监听会话</button>
+      </div>
+    `;
+  } else if (login.state === "password_required") {
+    loginArea = `
+      <div class="field-grid" style="max-width:360px">
+        <div class="field">
+          <label class="field-label" for="tg2faInput">两步验证密码</label>
+          <input class="input" id="tg2faInput" type="password" placeholder="输入 Telegram 两步验证密码">
+        </div>
+        <div><button class="btn btn-primary" id="tg2faBtn">提交密码</button></div>
+      </div>
+    `;
+  } else {
+    loginArea = `
+      <div style="display:flex;gap:20px;align-items:flex-start;flex-wrap:wrap">
+        <div class="qr-box">
+          ${login.state === "waiting"
+            ? `<img src="/api/login/qr.png?t=${login.seq}" alt="Telegram 登录二维码">`
+            : `<span style="font-size:12px;color:#737373;text-align:center">点击右侧按钮生成二维码</span>`}
+        </div>
+        <div style="display:flex;flex-direction:column;gap:10px;max-width:380px">
+          <div style="font-size:13px;color:var(--zen-fg-muted)">
+            使用手机 Telegram（设置 → 设备 → 扫描二维码）扫码登录。本会话使用独立设备标识 <code>${esc(tg.device_model)}</code>，不会冒充桌面端。
+          </div>
+          ${login.error ? `<div class="notice notice-err">${esc(login.error)}</div>` : ""}
+          <div>
+            <button class="btn btn-primary" id="startQrBtn">${login.state === "waiting" ? "刷新二维码" : "生成登录二维码"}</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  mount.innerHTML = `
+    <div class="content-pad">
+      <div class="section-block">
+        <h2 class="section-title">Telegram 账号连接</h2>
+        ${loginArea}
+      </div>
+
+      <div class="section-block" id="tgCfgForm">
+        <div class="section-head">
+          <div>
+            <h2 class="section-title">消息跳转客户端</h2>
+            <p class="section-desc">点击命中消息「打开原消息」时，指定拉起本机哪个 Telegram 客户端。</p>
+          </div>
+        </div>
+        <div class="field-grid" style="max-width:520px">
+          <div class="field" style="grid-column:1/-1">
+            <select class="select" id="tgClientSelect">
+              <option value="">系统默认（浏览器 / 系统默认 TG）</option>
+              ${(tg.tg_clients || []).map((c) => `<option value="${esc(c.id)}" ${tg.tg_client === c.id ? "selected" : ""}>${esc(c.name)} (${esc(c.id)})</option>`).join("")}
+            </select>
+          </div>
+        </div>
+        <details style="font-size:13px;color:var(--zen-fg-muted)">
+          <summary style="cursor:pointer;user-select:none">高级连接参数（已内置默认配置，无需修改）</summary>
+          <div class="field-grid" style="margin-top:12px">
+            <div class="field">
+              <label class="field-label" for="tgApiId">API ID</label>
+              <input class="input" id="tgApiId" value="${esc(tg.api_id)}" placeholder="例如 12345678">
+            </div>
+            <div class="field">
+              <label class="field-label" for="tgApiHash">API Hash</label>
+              <input class="input" id="tgApiHash" type="password" placeholder="${tg.has_api_hash ? "已保存（留空保持不变）" : "32 位字符"}">
+            </div>
+            <div class="field">
+              <label class="field-label" for="tgDeviceModel">设备标识 (device_model)</label>
+              <input class="input" id="tgDeviceModel" value="${esc(tg.device_model || "TGScoop")}">
+              <span class="field-hint">在 Telegram「已登录设备」中显示的名称，禁止填 Desktop。</span>
+            </div>
+            <div class="field">
+              <label class="field-label" for="tgAppVer">客户端版本号</label>
+              <input class="input" id="tgAppVer" value="${esc(tg.app_version || "1.0.0")}">
+            </div>
+          </div>
+        </details>
+        <div><button class="btn" id="saveTgCfgBtn">保存客户端设置</button></div>
+      </div>
+
+      <div class="section-block">
+        <h2 class="section-title">自动扫描与每日汇总</h2>
+        <div class="field-grid" style="max-width:520px" id="schedForm">
+          <div class="field">
+            <label class="field-label" for="scanInterval">扫描间隔（分钟）</label>
+            <select class="select" id="scanInterval">
+              ${[1, 2, 3, 5, 10, 15, 30, 60].map((m) => `<option value="${m}" ${Number(sched.scan_interval_minutes) === m ? "selected" : ""}>每 ${m} 分钟</option>`).join("")}
+            </select>
+          </div>
+          <div class="field">
+            <label class="field-label" for="digestTime">每日汇总时间（北京时间）</label>
+            <input class="input" id="digestTime" type="time" value="${esc(sched.digest_time || "21:00")}">
+          </div>
+        </div>
+        <div><button class="btn" id="saveSchedBtn">保存定时设置</button></div>
+      </div>
+    </div>
+  `;
+
+  if ($("#startQrBtn", mount)) {
+    $("#startQrBtn", mount).onclick = async () => {
+      await api("/api/login/qr/start", { method: "POST", body: "{}" });
+      pollQrStatus();
+      await loadState();
+      renderView();
+    };
+  }
+
+  if ($("#tg2faBtn", mount)) {
+    $("#tg2faBtn", mount).onclick = async () => {
+      const pw = $("#tg2faInput").value;
+      if (!pw) { shakeEl($("#tg2faInput")); return; }
+      try {
+        await api("/api/login/password", { method: "POST", body: JSON.stringify({ password: pw }) });
+        toast("已提交两步验证密码");
+        pollQrStatus();
+      } catch (e) {
+        toast(e.message, true);
+      }
+    };
+  }
+
+  if ($("#tgLogoutBtn", mount)) {
+    $("#tgLogoutBtn", mount).onclick = async () => {
+      const ok = await confirmModal("退出监听会话", "仅退出 TGScoop 本身建立的这条会话，不会影响你手机或电脑上的桌面客户端。", "确认退出");
+      if (!ok) return;
+      try {
+        await api("/api/telegram/logout", { method: "POST", body: "{}" });
+        toast("已安全退出当前监听会话");
+        await loadState();
+        renderView();
+      } catch (e) {
+        toast(e.message, true);
+      }
+    };
+  }
+
+  $("#saveTgCfgBtn", mount).onclick = async () => {
+    try {
+      await api("/api/telegram/config", {
+        method: "POST",
+        body: JSON.stringify({
+          api_id: $("#tgApiId").value.trim(),
+          api_hash: $("#tgApiHash").value.trim(),
+          device_model: $("#tgDeviceModel").value.trim(),
+          app_version: $("#tgAppVer").value.trim(),
+          tg_client: $("#tgClientSelect").value,
+        }),
+      });
+      toast("Telegram 配置已保存");
+      await loadState();
+      renderView();
+    } catch (e) {
+      shakeEl($("#tgCfgForm"));
+      toast(e.message, true);
+    }
+  };
+
+  $("#saveSchedBtn", mount).onclick = async () => {
+    try {
+      await api("/api/schedule", {
+        method: "POST",
+        body: JSON.stringify({
+          scan_interval_minutes: Number($("#scanInterval").value),
+          digest_time: $("#digestTime").value,
+        }),
+      });
+      toast("定时设置已生效");
+      await loadState();
+      renderView();
+    } catch (e) {
+      shakeEl($("#schedForm"));
+      toast(e.message, true);
+    }
+  };
+}
+
+function pollQrStatus() {
+  clearInterval(STATE.qrTimer);
+  STATE.qrTimer = setInterval(async () => {
+    try {
+      const st = await api("/api/login/status");
+      if (!STATE.data) return;
+      const prev = STATE.data.login.state + ":" + STATE.data.login.seq;
+      const next = st.state + ":" + st.seq;
+      STATE.data.login = st;
+      if (st.state === "authorized") {
+        clearInterval(STATE.qrTimer);
+        toast("Telegram 登录成功");
+        await loadState();
+        renderView();
+      } else if (st.state === "error" || st.state === "timeout") {
+        clearInterval(STATE.qrTimer);
+        renderView();
+      } else if (prev !== next && STATE.view === "account") {
+        renderView();
+      }
+    } catch {
+      clearInterval(STATE.qrTimer);
+    }
+  }, 1500);
+}
+
+/* 启动初始化 */
+(async function init() {
+  const savedTheme = localStorage.getItem("tgscoop_theme") || "light";
+  applyTheme(savedTheme);
+  const hashView = location.hash.replace(/^#/, "");
+  const initialView = VIEW_TITLES[hashView] ? hashView : (localStorage.getItem("tgscoop_view") || "hits");
+  switchView(initialView, false);
+  try {
+    await loadState();
+  } catch (e) {
+    toast("加载服务状态失败：" + e.message, true);
+  }
+  switchView(initialView, false);
+})();
+</script>
+</body>
+</html>
