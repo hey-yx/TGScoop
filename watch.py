@@ -134,6 +134,21 @@ def meta_set(db, key: str, value: str) -> None:
     db.execute("INSERT INTO meta(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (key, value))
 
 
+def upsert_group(db: sqlite3.Connection, chat_id: int, title: str, username: str | None, now: int) -> None:
+    """写入或更新群聊信息，保留已有的 enabled 启用状态。"""
+    db.execute(
+        """
+        INSERT INTO groups(chat_id, title, username, enabled, updated_at)
+        VALUES(?, ?, ?, 1, ?)
+        ON CONFLICT(chat_id) DO UPDATE SET
+            title=excluded.title,
+            username=excluded.username,
+            updated_at=excluded.updated_at
+        """,
+        (chat_id, title, username, now),
+    )
+
+
 def make_client(cfg: dict) -> TelegramClient:
     return TelegramClient(
         str(ROOT / cfg["session"]),
