@@ -1167,10 +1167,14 @@ const STATE = {
   data: null,
   hits: [],
   hitsFilter: "all",
+  hitsBatchMode: false,
+  selectedHitIds: new Set(),
   selectedHitId: null,
   mobileDetailOpen: false,
   groups: [],
   groupQuery: "",
+  groupFilter: "all",
+  selectedGroupIds: new Set(),
   channelCat: "workplace",
   qrTimer: null,
 };
@@ -1370,7 +1374,8 @@ async function runManualScan(btn) {
   if (btn) btn.disabled = true;
   try {
     const res = await api("/api/scan", { method: "POST", body: "{}" });
-    toast(res.new_count ? `扫描完成，新增 ${res.new_count} 条命中` : "扫描完成，暂无新命中");
+    const newCount = res.new ?? res.new_count ?? 0;
+    toast(newCount ? `扫描完成，新增 ${newCount} 条命中` : "扫描完成，暂无新命中");
     await loadState();
     renderView();
   } catch (e) {
@@ -1396,9 +1401,136 @@ function renderView() {
   else if (STATE.view === "account") renderAccountView(actions, mount);
 }
 
+function getLinkTargetLabel() {
+  const tg = (STATE.data && STATE.data.telegram) || {};
+  const id = tg.tg_client || "";
+  if (id === "browser") return "浏览器";
+  if (!id) return "系统默认";
+  const found = (tg.tg_clients || []).find((c) => c.id === id);
+  return found ? found.name : id;
+}
+
+async function openConfiguredLink(link) {
+  if (!link) return;
+  const tg = (STATE.data && STATE.data.telegram) || {};
+  const clientId = tg.tg_client || "";
+  if (clientId === "browser") {
+    window.open(link, "_blank", "noopener,noreferrer");
+    toast("已在浏览器中打开");
+    return;
+  }
+  try {
+    const res = await api("/api/open-link", {
+      method: "POST",
+      body: JSON.stringify({ link }),
+    });
+    toast(`已通过 ${res.client || "客户端"} 打开`);
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+function openJumpConfigModal() {
+  const tg = (STATE.data && STATE.data.telegram) || {};
+  const clients = tg.tg_clients || [];
+  const cur = tg.tg_client || "";
+  openModal({
+    title: "配置链接跳转方式",
+    bodyHtml: `
+      <div class="field">
+        <label class="field-label" for="quickJumpSelect">点击原消息链接时跳转到</label>
+        <select class="select" id="quickJumpSelect">
+          <option value="" ${cur === "" ? "selected" : ""}>系统默认（按系统关联打开）</option>
+          <option value="browser" ${cur === "browser" ? "selected" : ""}>浏览器（新标签页打开 https://t.me/...）</option>
+          ${clients.map((c) => `<option value="${esc(c.id)}" ${cur === c.id ? "selected" : ""}>${esc(c.name)} (${esc(c.id)})</option>`).join("")}
+        </select>
+        <span class="field-hint">保存后，在命中队列中点击原消息链接将直接按此配置跳转。</span>
+      </div>
+    `,
+    footHtml: `
+      <button class="btn" id="quickJumpCancel">取消</button>
+      <button class="btn btn-primary" id="quickJumpSave">保存配置</button>
+    `,
+  });
+  $("#quickJumpCancel").onclick = closeModal;
+  $("#quickJumpSave").onclick = async () => {
+    const btn = $("#quickJumpSave");
+    btn.disabled = true;
+    try {
+      await api("/api/telegram/config", {
+        method: "POST",
+        body: JSON.stringify({ tg_client: $("#quickJumpSelect").value }),
+      });
+      closeModal();
+      toast("跳转方式已保存");
+      await loadState();
+      renderView();
+    } catch (e) {
+      toast(e.message, true);
+      btn.disabled = false;
+    }
+  };
+}
+
+function openClearHitsModal() {
+  const total = STATE.hits.length;
+  const weakCount = STATE.hits.filter((h) => h.level === "weak").length;
+  openModal({
+    title: "清理命中记录",
+    bodyHtml: `
+      <div style="display:flex;flex-direction:column;gap:10px">
+        <p style="margin:0;color:var(--zen-fg-muted);font-size:13px">选择要清理的记录范围，清理后不可恢复：</p>
+        <div class="field">
+          <select class="select" id="clearScopeSelect">
+            <option value="weak">仅清理弱意向记录（当前列表 ${weakCount} 条）</option>
+            <option value="before_7">清理 7 天前记录</option>
+            <option value="before_30">清理 30 天前记录</option>
+            <option value="all">清空全部命中记录（当前列表 ${total} 条）</option>
+          </select>
+        </div>
+      </div>
+    `,
+    footHtml: `
+      <button class="btn" id="clearHitsCancel">取消</button>
+      <button class="btn btn-danger" id="clearHitsConfirm">确认清理</button>
+    `,
+  });
+  $("#clearHitsCancel").onclick = closeModal;
+  $("#clearHitsConfirm").onclick = async () => {
+    const val = $("#clearScopeSelect").value;
+    const payload = val === "before_7"
+      ? { scope: "before_days", days: 7 }
+      : val === "before_30"
+        ? { scope: "before_days", days: 30 }
+        : { scope: val };
+    const btn = $("#clearHitsConfirm");
+    btn.disabled = true;
+    try {
+      const res = await api("/api/hits/clear", { method: "POST", body: JSON.stringify(payload) });
+      STATE.selectedHitIds.clear();
+      STATE.selectedHitId = null;
+      STATE.mobileDetailOpen = false;
+      closeModal();
+      toast(`已清理 ${res.deleted || 0} 条记录`);
+      await loadState();
+      renderView();
+    } catch (e) {
+      toast(e.message, true);
+      btn.disabled = false;
+    }
+  };
+}
+
 /* 1. 命中队列（内联指标带 + 双栏分诊队列） */
 function renderHitsView(actions, mount) {
   const d = STATE.data;
+  const clearBtn = document.createElement("button");
+  clearBtn.className = "btn btn-danger";
+  clearBtn.textContent = "清理记录";
+  clearBtn.disabled = STATE.hits.length === 0;
+  clearBtn.onclick = openClearHitsModal;
+  actions.appendChild(clearBtn);
+
   const scanBtn = document.createElement("button");
   scanBtn.className = "btn btn-primary";
   scanBtn.textContent = "立即扫描";
@@ -1406,8 +1538,13 @@ function renderHitsView(actions, mount) {
   actions.appendChild(scanBtn);
 
   const filtered = STATE.hits.filter((h) => STATE.hitsFilter === "all" || h.level === STATE.hitsFilter);
+  const validHitIds = new Set(STATE.hits.map((h) => h.id));
+  STATE.selectedHitIds.forEach((id) => {
+    if (!validHitIds.has(id)) STATE.selectedHitIds.delete(id);
+  });
   const selected = filtered.find((h) => h.id === STATE.selectedHitId) || filtered[0] || null;
   if (selected) STATE.selectedHitId = selected.id;
+  else STATE.selectedHitId = null;
 
   const stripHtml = `
     <div class="metric-strip">
@@ -1419,10 +1556,20 @@ function renderHitsView(actions, mount) {
   `;
 
   const rowsHtml = filtered.length
-    ? filtered.map((h) => `
-        <button class="queue-row ${selected && h.id === selected.id ? "active" : ""}" data-hit-id="${h.id}">
+    ? filtered.map((h) => {
+        const isChecked = STATE.selectedHitIds.has(h.id);
+        return `
+        <div class="queue-row ${selected && h.id === selected.id ? "active" : ""}" data-hit-id="${h.id}" role="button" tabindex="0">
           <div class="queue-row-top">
-            <span class="queue-chat">${esc(h.chat_title || "未知群聊")}</span>
+            <div style="display:flex;align-items:center;gap:8px;min-width:0">
+              ${STATE.hitsBatchMode ? `
+                <label class="checkbox-wrap" style="flex-shrink:0" onclick="event.stopPropagation()">
+                  <input type="checkbox" class="hit-select" data-id="${h.id}" ${isChecked ? "checked" : ""} aria-label="选择此条命中">
+                  <span class="checkbox-box"><svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg></span>
+                </label>
+              ` : ""}
+              <span class="queue-chat">${esc(h.chat_title || "未知群聊")}</span>
+            </div>
             <span class="queue-time">${fmtTs(h.date)}</span>
           </div>
           <div class="queue-snippet">${esc(h.text || "")}</div>
@@ -1430,22 +1577,24 @@ function renderHitsView(actions, mount) {
             <span class="tag ${h.level === "strong" ? "tag-strong" : "tag-weak"}">${h.level === "strong" ? "强意向" : "弱意向"}</span>
             <span>${esc(h.sender_name || (h.sender_username ? "@" + h.sender_username : "群成员"))}</span>
           </div>
-        </button>
-      `).join("")
+        </div>
+      `;
+      }).join("")
     : `<div class="empty-box">
          <div class="empty-title">暂无命中消息</div>
          <div class="empty-desc">确认已登录 Telegram 并勾选监听群聊后，点击右上角「立即扫描」或等待自动调度。</div>
        </div>`;
 
-  const tgClients = ((STATE.data.telegram || {}).tg_clients) || [];
-  const defaultClientId = ((STATE.data.telegram || {}).tg_client) || "";
-  const defaultClientObj = tgClients.find((c) => c.id === defaultClientId);
+  const targetLabel = getLinkTargetLabel();
 
   const detailHtml = selected
     ? `
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
         <span class="tag ${selected.level === "strong" ? "tag-strong" : "tag-weak"}">${selected.level === "strong" ? "强意向命中" : "弱意向命中"}</span>
-        ${STATE.mobileDetailOpen ? `<button class="btn btn-sm" id="backQueueBtn">← 返回队列</button>` : ""}
+        <div style="display:flex;align-items:center;gap:6px">
+          ${STATE.mobileDetailOpen ? `<button class="btn btn-sm" id="backQueueBtn">← 返回队列</button>` : ""}
+          <button class="btn btn-sm btn-danger" id="deleteHitBtn">删除此条</button>
+        </div>
       </div>
       <h2 class="detail-title">${esc(selected.chat_title || "未知群聊")}</h2>
       <div class="detail-body">${esc(selected.text || "")}</div>
@@ -1459,13 +1608,13 @@ function renderHitsView(actions, mount) {
         ${selected.link ? `
           <div class="kv-k">原消息链接</div>
           <div class="kv-v" style="display:flex;flex-direction:column;gap:8px;align-items:flex-start">
-            <button class="copy-cell" id="copyLinkBtn" title="点击复制链接">
+            <button class="copy-cell" id="openLinkBtn" title="点击直接通过「${esc(targetLabel)}」打开">
               <span>${esc(selected.link)}</span>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
             </button>
-            <div style="display:flex;gap:6px;flex-wrap:wrap">
-              <button class="btn btn-sm btn-primary" id="openLinkBtn">${defaultClientObj ? `在 ${esc(defaultClientObj.name)} 中打开` : "打开原消息"}</button>
-              ${tgClients.map((c) => c.id === defaultClientId ? "" : `<button class="btn btn-sm" data-open-client="${esc(c.id)}">用 ${esc(c.name)} 打开</button>`).join("")}
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <button class="btn btn-sm" id="copyLinkBtn" title="复制原消息链接">复制链接</button>
+              <button class="btn btn-sm btn-ghost" id="cfgJumpBtn" title="配置点击链接后的打开方式">跳转方式：${esc(targetLabel)} ▾</button>
             </div>
           </div>
         ` : ""}
@@ -1473,15 +1622,31 @@ function renderHitsView(actions, mount) {
     `
     : `<div class="empty-box"><div class="empty-title">选择一条命中查看详情</div><div class="empty-desc">点击左侧列表中的消息，可查看完整上下文、触发规则与原消息链接。</div></div>`;
 
+  const visibleSelectedCount = filtered.filter((h) => STATE.selectedHitIds.has(h.id)).length;
+  const allFilteredChecked = filtered.length > 0 && visibleSelectedCount === filtered.length;
+
   mount.innerHTML = `
     ${stripHtml}
     <div class="triage-split ${STATE.mobileDetailOpen ? "detail-open" : ""}">
       <div class="queue-pane">
-        <div class="pane-toolbar">
-          <button class="btn btn-sm ${STATE.hitsFilter === "all" ? "btn-primary" : ""}" data-filter="all">全部 (${STATE.hits.length})</button>
-          <button class="btn btn-sm ${STATE.hitsFilter === "strong" ? "btn-primary" : ""}" data-filter="strong">强意向</button>
-          <button class="btn btn-sm ${STATE.hitsFilter === "weak" ? "btn-primary" : ""}" data-filter="weak">弱意向</button>
+        <div class="pane-toolbar" style="justify-content:space-between">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+            <button class="btn btn-sm ${STATE.hitsFilter === "all" ? "btn-primary" : ""}" data-filter="all">全部 (${STATE.hits.length})</button>
+            <button class="btn btn-sm ${STATE.hitsFilter === "strong" ? "btn-primary" : ""}" data-filter="strong">强意向</button>
+            <button class="btn btn-sm ${STATE.hitsFilter === "weak" ? "btn-primary" : ""}" data-filter="weak">弱意向</button>
+          </div>
+          ${filtered.length ? `<button class="btn btn-sm ${STATE.hitsBatchMode ? "btn-primary" : ""}" id="toggleHitsBatchBtn">${STATE.hitsBatchMode ? "完成" : "批量"}</button>` : ""}
         </div>
+        ${STATE.hitsBatchMode && filtered.length ? `
+          <div class="pane-toolbar" style="background:var(--zen-surface-raised);justify-content:space-between">
+            <label class="checkbox-wrap" style="font-size:13px">
+              <input type="checkbox" id="hitsSelectAll" ${allFilteredChecked ? "checked" : ""}>
+              <span class="checkbox-box"><svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg></span>
+              <span>全选当前 (${visibleSelectedCount}/${filtered.length})</span>
+            </label>
+            <button class="btn btn-sm btn-danger" id="batchDeleteHitsBtn" ${visibleSelectedCount === 0 ? "disabled" : ""}>删除选中 (${visibleSelectedCount})</button>
+          </div>
+        ` : ""}
         <div class="queue-list">${rowsHtml}</div>
       </div>
       <div class="detail-pane">${detailHtml}</div>
@@ -1495,6 +1660,51 @@ function renderHitsView(actions, mount) {
       renderView();
     };
   });
+  if ($("#toggleHitsBatchBtn", mount)) {
+    $("#toggleHitsBatchBtn", mount).onclick = () => {
+      STATE.hitsBatchMode = !STATE.hitsBatchMode;
+      if (!STATE.hitsBatchMode) STATE.selectedHitIds.clear();
+      renderView();
+    };
+  }
+  if ($("#hitsSelectAll", mount)) {
+    const sa = $("#hitsSelectAll", mount);
+    sa.indeterminate = visibleSelectedCount > 0 && visibleSelectedCount < filtered.length;
+    sa.onchange = () => {
+      filtered.forEach((h) => {
+        if (sa.checked) STATE.selectedHitIds.add(h.id);
+        else STATE.selectedHitIds.delete(h.id);
+      });
+      renderView();
+    };
+  }
+  $$(".hit-select", mount).forEach((el) => {
+    el.onchange = () => {
+      const id = Number(el.dataset.id);
+      if (el.checked) STATE.selectedHitIds.add(id);
+      else STATE.selectedHitIds.delete(id);
+      renderView();
+    };
+  });
+  if ($("#batchDeleteHitsBtn", mount)) {
+    $("#batchDeleteHitsBtn", mount).onclick = async () => {
+      const ids = filtered.filter((h) => STATE.selectedHitIds.has(h.id)).map((h) => h.id);
+      if (!ids.length) return;
+      const ok = await confirmModal("批量删除命中", `确认删除选中的 ${ids.length} 条命中记录？`, "删除");
+      if (!ok) return;
+      try {
+        const res = await api("/api/hits/delete", { method: "POST", body: JSON.stringify({ ids }) });
+        ids.forEach((id) => STATE.selectedHitIds.delete(id));
+        if (ids.includes(STATE.selectedHitId)) STATE.selectedHitId = null;
+        STATE.hitsBatchMode = false;
+        toast(`已删除 ${res.deleted || 0} 条记录`);
+        await loadState();
+        renderView();
+      } catch (e) {
+        toast(e.message, true);
+      }
+    };
+  }
   $$("[data-hit-id]", mount).forEach((b) => {
     b.onclick = () => {
       STATE.selectedHitId = Number(b.dataset.hitId);
@@ -1508,26 +1718,32 @@ function renderHitsView(actions, mount) {
       renderView();
     };
   }
-  if ($("#copyLinkBtn", mount)) {
+  if ($("#deleteHitBtn", mount) && selected) {
+    $("#deleteHitBtn", mount).onclick = async () => {
+      const ok = await confirmModal("删除命中记录", "确认删除当前这条命中记录？", "删除");
+      if (!ok) return;
+      try {
+        await api("/api/hits/delete", { method: "POST", body: JSON.stringify({ ids: [selected.id] }) });
+        STATE.selectedHitIds.delete(selected.id);
+        STATE.selectedHitId = null;
+        STATE.mobileDetailOpen = false;
+        toast("已删除该条记录");
+        await loadState();
+        renderView();
+      } catch (e) {
+        toast(e.message, true);
+      }
+    };
+  }
+  if ($("#openLinkBtn", mount) && selected) {
+    $("#openLinkBtn", mount).onclick = () => openConfiguredLink(selected.link);
+  }
+  if ($("#copyLinkBtn", mount) && selected) {
     $("#copyLinkBtn", mount).onclick = (e) => copyText(selected.link, e.currentTarget);
   }
-  const openInClient = async (client) => {
-    try {
-      const res = await api("/api/open-link", {
-        method: "POST",
-        body: JSON.stringify({ link: selected.link, ...(client !== undefined ? { client } : {}) }),
-      });
-      toast(`已通过 ${res.client || "客户端"} 打开`);
-    } catch (e) {
-      toast(e.message, true);
-    }
-  };
-  if ($("#openLinkBtn", mount)) {
-    $("#openLinkBtn", mount).onclick = () => openInClient(undefined);
+  if ($("#cfgJumpBtn", mount)) {
+    $("#cfgJumpBtn", mount).onclick = openJumpConfigModal;
   }
-  $$("[data-open-client]", mount).forEach((b) => {
-    b.onclick = () => openInClient(b.dataset.openClient);
-  });
 }
 
 /* 2. 监听规则 */
@@ -1624,9 +1840,34 @@ function renderGroupsView(actions, mount) {
   syncBtn.textContent = "同步已加入群聊";
   actions.appendChild(syncBtn);
 
-  const rows = STATE.groups.length
-    ? STATE.groups.map((g) => `
+  const allGroups = STATE.groups;
+  const enabledTotal = allGroups.filter((g) => g.enabled).length;
+  const disabledTotal = allGroups.length - enabledTotal;
+  const visibleGroups = allGroups.filter((g) => {
+    if (STATE.groupFilter === "enabled") return g.enabled;
+    if (STATE.groupFilter === "disabled") return !g.enabled;
+    return true;
+  });
+
+  const validGroupIds = new Set(allGroups.map((g) => g.chat_id));
+  STATE.selectedGroupIds.forEach((id) => {
+    if (!validGroupIds.has(id)) STATE.selectedGroupIds.delete(id);
+  });
+  const checkedVisible = visibleGroups.filter((g) => STATE.selectedGroupIds.has(g.chat_id));
+  const checkedCount = checkedVisible.length;
+  const allVisibleChecked = visibleGroups.length > 0 && checkedCount === visibleGroups.length;
+
+  const rows = visibleGroups.length
+    ? visibleGroups.map((g) => {
+        const isChecked = STATE.selectedGroupIds.has(g.chat_id);
+        return `
         <tr>
+          <td style="width:40px">
+            <label class="checkbox-wrap" aria-label="选择 ${esc(g.title)}">
+              <input type="checkbox" class="grp-select" data-id="${g.chat_id}" ${isChecked ? "checked" : ""}>
+              <span class="checkbox-box"><svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg></span>
+            </label>
+          </td>
           <td>
             <div style="font-weight:500;word-break:break-word">${esc(g.title || "未命名群聊")}</div>
             ${g.username ? `<div style="font-size:12px;color:var(--zen-fg-muted)">@${esc(g.username)}</div>` : ""}
@@ -1639,17 +1880,42 @@ function renderGroupsView(actions, mount) {
             </label>
           </td>
         </tr>
-      `).join("")
-    : `<tr><td colspan="3"><div class="empty-box"><div class="empty-title">暂无群聊记录</div><div class="empty-desc">登录 Telegram 后点击右上角「同步已加入群聊」拉取群列表。</div></div></td></tr>`;
+      `;
+      }).join("")
+    : `<tr><td colspan="4"><div class="empty-box"><div class="empty-title">暂无符合条件的群聊</div><div class="empty-desc">登录 Telegram 后点击右上角「同步已加入群聊」拉取群列表，或调整搜索与筛选条件。</div></div></td></tr>`;
 
   mount.innerHTML = `
-    <div class="pane-toolbar">
-      <input class="input" id="groupSearch" style="max-width:300px" placeholder="按群名或 @username 搜索..." value="${esc(STATE.groupQuery)}">
+    <div class="pane-toolbar" style="justify-content:space-between">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex:1;min-width:220px">
+        <input class="input" id="groupSearch" style="max-width:260px" placeholder="按群名或 @username 搜索..." value="${esc(STATE.groupQuery)}">
+        <button class="btn btn-sm ${STATE.groupFilter === "all" ? "btn-primary" : ""}" data-gfilter="all">全部 (${allGroups.length})</button>
+        <button class="btn btn-sm ${STATE.groupFilter === "enabled" ? "btn-primary" : ""}" data-gfilter="enabled">已启用 (${enabledTotal})</button>
+        <button class="btn btn-sm ${STATE.groupFilter === "disabled" ? "btn-primary" : ""}" data-gfilter="disabled">未启用 (${disabledTotal})</button>
+      </div>
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+        ${checkedCount > 0 ? `
+          <span style="font-size:12px;color:var(--zen-fg-muted)">已选 ${checkedCount} 个</span>
+          <button class="btn btn-sm btn-primary" id="batchEnableGroupsBtn">批量启用</button>
+          <button class="btn btn-sm" id="batchDisableGroupsBtn">批量停用</button>
+          <button class="btn btn-sm btn-ghost" id="clearGroupSelBtn">取消选择</button>
+        ` : visibleGroups.length > 0 ? `
+          <button class="btn btn-sm" id="enableAllVisibleBtn">启用当前列表</button>
+          <button class="btn btn-sm" id="disableAllVisibleBtn">停用当前列表</button>
+        ` : ""}
+      </div>
     </div>
     <div style="overflow-x:auto">
       <table class="data-table">
         <thead>
-          <tr><th>群聊名称</th><th>ID</th><th style="text-align:right">监听</th></tr>
+          <tr>
+            <th style="width:40px">
+              <label class="checkbox-wrap" aria-label="全选当前列表">
+                <input type="checkbox" id="groupSelectAll" ${allVisibleChecked ? "checked" : ""} ${visibleGroups.length === 0 ? "disabled" : ""}>
+                <span class="checkbox-box"><svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg></span>
+              </label>
+            </th>
+            <th>群聊名称</th><th>ID</th><th style="text-align:right">监听</th>
+          </tr>
         </thead>
         <tbody>${rows}</tbody>
       </table>
@@ -1660,7 +1926,7 @@ function renderGroupsView(actions, mount) {
     syncBtn.disabled = true;
     try {
       const res = await api("/api/groups/sync", { method: "POST", body: "{}" });
-      toast(`已同步 ${res.count || 0} 个群聊`);
+      toast(`已同步 ${res.synced ?? res.count ?? 0} 个群聊`);
       await loadState();
       renderView();
     } catch (e) {
@@ -1680,6 +1946,69 @@ function renderGroupsView(actions, mount) {
     }, 220);
   };
 
+  $$("[data-gfilter]", mount).forEach((b) => {
+    b.onclick = () => {
+      STATE.groupFilter = b.dataset.gfilter;
+      renderView();
+    };
+  });
+
+  const selectAllEl = $("#groupSelectAll", mount);
+  if (selectAllEl) {
+    selectAllEl.indeterminate = checkedCount > 0 && checkedCount < visibleGroups.length;
+    selectAllEl.onchange = () => {
+      visibleGroups.forEach((g) => {
+        if (selectAllEl.checked) STATE.selectedGroupIds.add(g.chat_id);
+        else STATE.selectedGroupIds.delete(g.chat_id);
+      });
+      renderView();
+    };
+  }
+
+  $$(".grp-select", mount).forEach((el) => {
+    el.onchange = () => {
+      const id = Number(el.dataset.id);
+      if (el.checked) STATE.selectedGroupIds.add(id);
+      else STATE.selectedGroupIds.delete(id);
+      renderView();
+    };
+  });
+
+  async function batchToggleGroups(chatIds, enabled) {
+    if (!chatIds.length) return;
+    try {
+      const res = await api("/api/groups/batch-toggle", {
+        method: "POST",
+        body: JSON.stringify({ chat_ids: chatIds, enabled }),
+      });
+      toast(`已${enabled ? "启用" : "停用"} ${res.updated ?? chatIds.length} 个群聊`);
+      STATE.selectedGroupIds.clear();
+      await loadState();
+      renderView();
+    } catch (e) {
+      toast(e.message, true);
+    }
+  }
+
+  if ($("#batchEnableGroupsBtn", mount)) {
+    $("#batchEnableGroupsBtn", mount).onclick = () => batchToggleGroups(checkedVisible.map((g) => g.chat_id), true);
+  }
+  if ($("#batchDisableGroupsBtn", mount)) {
+    $("#batchDisableGroupsBtn", mount).onclick = () => batchToggleGroups(checkedVisible.map((g) => g.chat_id), false);
+  }
+  if ($("#clearGroupSelBtn", mount)) {
+    $("#clearGroupSelBtn", mount).onclick = () => {
+      STATE.selectedGroupIds.clear();
+      renderView();
+    };
+  }
+  if ($("#enableAllVisibleBtn", mount)) {
+    $("#enableAllVisibleBtn", mount).onclick = () => batchToggleGroups(visibleGroups.map((g) => g.chat_id), true);
+  }
+  if ($("#disableAllVisibleBtn", mount)) {
+    $("#disableAllVisibleBtn", mount).onclick = () => batchToggleGroups(visibleGroups.map((g) => g.chat_id), false);
+  }
+
   $$(".grp-toggle", mount).forEach((el) => {
     el.onchange = async () => {
       try {
@@ -1688,7 +2017,7 @@ function renderGroupsView(actions, mount) {
           body: JSON.stringify({ chat_id: Number(el.dataset.id), enabled: el.checked }),
         });
         await loadState();
-        updateSidebarBadges();
+        renderView();
       } catch (e) {
         el.checked = !el.checked;
         toast(e.message, true);
@@ -1992,14 +2321,15 @@ function renderAccountView(actions, mount) {
       <div class="section-block" id="tgCfgForm">
         <div class="section-head">
           <div>
-            <h2 class="section-title">消息跳转客户端</h2>
-            <p class="section-desc">点击命中消息「打开原消息」时，指定拉起本机哪个 Telegram 客户端。</p>
+            <h2 class="section-title">消息跳转方式</h2>
+            <p class="section-desc">配置在命中队列中点击原消息链接时，直接跳转到哪个渠道或客户端。</p>
           </div>
         </div>
         <div class="field-grid" style="max-width:520px">
           <div class="field" style="grid-column:1/-1">
             <select class="select" id="tgClientSelect">
-              <option value="">系统默认（浏览器 / 系统默认 TG）</option>
+              <option value="" ${!tg.tg_client ? "selected" : ""}>系统默认（按系统关联打开）</option>
+              <option value="browser" ${tg.tg_client === "browser" ? "selected" : ""}>浏览器（新标签页打开 https://t.me/...）</option>
               ${(tg.tg_clients || []).map((c) => `<option value="${esc(c.id)}" ${tg.tg_client === c.id ? "selected" : ""}>${esc(c.name)} (${esc(c.id)})</option>`).join("")}
             </select>
           </div>
@@ -2040,7 +2370,8 @@ function renderAccountView(actions, mount) {
           </div>
           <div class="field">
             <label class="field-label" for="digestTime">每日汇总时间（北京时间）</label>
-            <input class="input" id="digestTime" type="time" value="${esc(sched.digest_time || "21:00")}">
+            <input class="input" id="digestTime" type="text" inputmode="numeric" maxlength="5" placeholder="21:00" value="${esc(sched.digest_time || "21:00")}" style="font-variant-numeric:tabular-nums">
+            <span class="field-hint">24 小时制，格式如 21:00 或 09:30。</span>
           </div>
         </div>
         <div><button class="btn" id="saveSchedBtn">保存定时设置</button></div>
@@ -2113,7 +2444,7 @@ function renderAccountView(actions, mount) {
         method: "POST",
         body: JSON.stringify({
           scan_interval_minutes: Number($("#scanInterval").value),
-          digest_time: $("#digestTime").value,
+          digest_time: $("#digestTime").value.trim(),
         }),
       });
       toast("定时设置已生效");

@@ -147,62 +147,190 @@ def make_client(cfg: dict) -> TelegramClient:
     )
 
 
-ACCOUNT_TERMS = "账号|账户|号子|成品号|会员号|老号|新号|会员|额度|积分|订阅|token|account|plus|pro|号"
-BUY_TERMS = "求购|求带|求|收|买|想|需要|有没有|谁有|有吗|哪里有|怎么买|蹲|等一个|来个|还有吗|缺|要"
-SELL_TERMS = "出售|转让|有货|低价|清仓|代购|现货|出|卖|转|租|甩"
+ACCOUNT_TERMS = (
+    r"账号|账户|号子|成品号|成品|json|会员号|老号|新号|独享号|白号|"
+    r"会员|额度|订阅|token|account|plus|pro|号|渠道|号商|货"
+)
+
+# 高置信求购词：几乎只出现在求购/找购买渠道语境
+BUY_EXPLICIT_TERMS = (
+    r"求购|收购|急收|高价收|大量收|长期收|收点|收个|收几个|收批|收一批|收号|"
+    r"买号|买个|买几个|买点|想买|想收|想入|要买|要收|急需|"
+    r"求个|求一个|求几个|求带|求渠道|找渠道|"
+    r"哪里买|在哪买|去哪买|哪儿买|哪有卖|哪里有卖|哪里有号|怎么买|咋买|如何买|如何购买|怎么购买|"
+    r"谁卖|谁出|谁在出|谁有卖|有人出|有人卖|有出的吗|有卖的吗|还出吗|还有号吗|有号吗|有货吗|"
+    r"蹲一个|蹲个|等一个|求推荐[^\n]{0,6}号商|找[^\n]{0,6}号商|有没有[^\n]{0,6}号商|"
+    r"wtb|want\s+to\s+buy|anyone\s+selling|where\s+to\s+buy"
+)
+
+# 需搭配交易标的词（ACCOUNT_TERMS）且排除普通讨论后才算求购的弱意向词
+BUY_SOFT_TERMS = (
+    r"(?<!不要)(?<!只要)(?<!快要)要|"
+    r"(?<!收不到)(?<!收到)(?<!查收)(?<!接收)(?<!回收)收(?![不到])|"
+    r"求(?!问|助|教|教程|脚本|方法|大佬|指教|科普|解释|证)|"
+    r"买|想(?!问|知道|不通)|需要|缺|蹲|找|有没有|谁有|有吗|哪里有|哪有|还有吗|来个"
+)
+
+# 高置信出售词
+SELL_EXPLICIT_TERMS = (
+    r"出售|转让|甩卖|清仓|代购|代充|代开|代注册|出租|零售|批发|现货|有货|"
+    r"大量出|批量出|长期出|低价出|稳定出|秒发出"
+)
+SELL_TERMS = SELL_EXPLICIT_TERMS + r"|出|卖|转|租|甩"
+
+# 常见非交易讨论/使用求助/技术交流干扰词（仅用于过滤弱/模糊表达，不拦截高置信求购词）
+NOISE_DISCUSSION_RE = re.compile(
+    r"对齐|指纹|申诉|解封|封号|被封|报错|教程|怎么用|怎么登|怎么注册|如何注册|"
+    r"自己注册|临时注册|验证码|收不到|怎么配置|怎么部署|怎么跑|能用吗|好用吗|怎么样|"
+    r"香啊|薅死|多少积分|有多少积分|多少额度|怎么领|白嫖|免费",
+    re.IGNORECASE | re.UNICODE,
+)
 
 
 def _term_re(term: str) -> str:
-    e = re.escape(term.strip())
-    if not term.strip():
-        return e
-    if re.match(r"[A-Za-z0-9]", term.strip()):
+    t = term.strip()
+    if not t:
+        return ""
+    if " " in t:
+        parts = [re.escape(p) for p in t.split() if p]
+        e = r"[\s_-]*".join(parts)
+    else:
+        e = re.escape(t)
+    if re.match(r"[A-Za-z0-9]", t):
         e = r"(?<![A-Za-z0-9])" + e
-    if re.search(r"[A-Za-z0-9]$", term.strip()):
+    if re.search(r"[A-Za-z0-9]$", t):
         e = e + r"(?![A-Za-z0-9])"
     return e
 
 
-def patterns_from_intent(intent: dict) -> dict:
+def _product_regex(intent: dict) -> str:
     products = [p for p in (intent.get("product_terms") or []) if str(p).strip()]
     if not products:
         products = ["workbuddy", "work buddy", "wb"]
-    directions = intent.get("directions") or ["buy"]
-    prod = "(?:" + "|".join(_term_re(p) for p in products) + ")"
+    return "(?:" + "|".join(x for x in (_term_re(p) for p in products) if x) + ")"
+
+
+def patterns_from_intent(intent: dict) -> dict:
+    prod = _product_regex(intent)
     acct = "(?:" + ACCOUNT_TERMS + ")"
-    dir_parts = []
+    directions = set(intent.get("directions") or ["buy"])
+
+    strong: list[str] = []
+    weak: list[str] = []
+    buy_explicit_pats: list[str] = []
+    buy_soft_pats: list[str] = []
+    sell_pats: list[str] = []
+    dir_excludes: list[str] = []
+
     if "buy" in directions:
-        dir_parts.append(BUY_TERMS)
+        be = "(?:" + BUY_EXPLICIT_TERMS + ")"
+        bs = "(?:" + BUY_SOFT_TERMS + ")"
+        buy_explicit_pats = [
+            be + r"[\s\S]{0,40}" + prod,
+            prod + r"[\s\S]{0,40}" + be,
+        ]
+        # 软求购词必须同时出现交易标的词与产品词（避免“有没有对齐指纹”、“我有个号登wb”误报）
+        buy_soft_pats = [
+            bs + r"[^\n]{0,16}" + acct + r"[\s\S]{0,30}" + prod,
+            bs + r"[^\n]{0,16}" + prod + r"[\s\S]{0,20}" + acct,
+            prod + r"[^\n]{0,16}" + acct + r"[^\n]{0,16}" + bs,
+            prod + r"[^\n]{0,16}" + bs + r"[^\n]{0,16}" + acct,
+        ]
+        strong += buy_explicit_pats + buy_soft_pats
+        weak += [
+            be + r"[\s\S]{41,160}" + prod,
+            prod + r"[\s\S]{41,160}" + be,
+        ]
+
     if "sell" in directions:
-        dir_parts.append(SELL_TERMS)
-    strong = [prod + "[^\n]{0,10}" + acct, acct + "[^\n]{0,10}" + prod]
-    if dir_parts:
-        d = "(?:" + "|".join(dir_parts) + ")"
-        strong += [d + "[^\n]{0,10}" + prod, prod + "[^\n]{0,10}" + d]
+        se = "(?:" + SELL_TERMS + ")"
+        sell_pats = [
+            se + r"[\s\S]{0,30}" + prod,
+            prod + r"[\s\S]{0,30}" + se,
+        ]
+        strong += sell_pats
+
+    # 只关注求购时，排除典型卖家出售/广告消息（但保留明确买家疑问词）
+    if "buy" in directions and "sell" not in directions:
+        dir_excludes = [
+            r"(?:^|[\s,，。!！\d])(?:大量|批量|长期|低价|现货|独享|成品|优质|一手|稳定|秒发|全网|今天|今日)?(?:出售|转让|甩卖|甩|清仓|代购|代充|代开|代注册|出租|零售|批发|出)(?:\s*(?:\d+|一批|大量|各种|各类|全新|独享|成品|86|国际版?|国内版?|pro|plus|json|块|元|r|u|个))*\s*" + prod,
+            prod + r"[^\n]{0,30}(?:可走担保|走担保|库存充足|还剩\s*\d+|有需要的来|需要的来|需要的私|需要的dd|需要私|带价私|接下游|\d+(?:\.\d+)?\s*(?:元|块|r|rmb|u|usdt)\s*(?:出|卖|一个))",
+            r"(?:^|[\s,，。!！])(?:出|卖)\s*" + prod + r"(?:$|[\s,，。!！])",
+        ]
+    elif "sell" in directions and "buy" not in directions:
+        be = "(?:" + BUY_EXPLICIT_TERMS + ")"
+        dir_excludes = [
+            be + r"[\s\S]{0,40}" + prod,
+            prod + r"[\s\S]{0,40}" + be,
+        ]
+
     excludes = [re.escape(str(x).strip()) for x in (intent.get("exclude_terms") or []) if str(x).strip()]
-    legacy = (intent.get("extra_exclude_regex") or [])
-    return {"strong": strong, "weak": [], "exclude": excludes + list(legacy)}
+    legacy = list(intent.get("extra_exclude_regex") or [])
+    return {
+        "strong": strong,
+        "weak": weak,
+        "exclude": excludes + legacy,
+        "dir_exclude": dir_excludes,
+        "buy_explicit": buy_explicit_pats,
+        "buy_soft": buy_soft_pats,
+        "sell": sell_pats,
+        "directions": sorted(directions),
+    }
 
 
 def compile_patterns(cfg: dict) -> dict:
     raw = cfg.get("patterns", {})
     if cfg.get("intent"):
         raw = patterns_from_intent(cfg["intent"])
-    return {k: [re.compile(p, re.IGNORECASE | re.UNICODE) for p in v] for k, v in raw.items()}
-
-
-def upsert_group(db, chat_id: int, title: str, username: str | None, now: int) -> None:
-    db.execute(
-        "INSERT INTO groups(chat_id,title,username,enabled,updated_at) VALUES(?,?,?,1,?) "
-        "ON CONFLICT(chat_id) DO UPDATE SET title=excluded.title, username=excluded.username, updated_at=excluded.updated_at",
-        (chat_id, title, username or "", now),
-    )
+    flags = re.IGNORECASE | re.UNICODE
+    compiled: dict = {}
+    for k in ("strong", "weak", "exclude", "dir_exclude", "buy_explicit", "buy_soft", "sell"):
+        compiled[k] = [re.compile(p, flags) for p in raw.get(k, [])]
+    compiled["directions"] = raw.get("directions") or []
+    return compiled
 
 
 def classify(text: str, pats: dict) -> tuple[str, str] | None:
     for p in pats.get("exclude", []):
         if p.search(text):
             return None
+
+    dirs = set(pats.get("directions") or [])
+    buy_explicit = pats.get("buy_explicit") or []
+    buy_soft = pats.get("buy_soft") or []
+    dir_exclude = pats.get("dir_exclude") or []
+
+    # 若使用 intent 编译的精细规则
+    if buy_explicit or buy_soft or pats.get("sell"):
+        # 1. 高置信求购优先（不被普通讨论词或含“出”字误杀，如“号被封了，急收一个wb”、“谁出wb”）
+        for p in buy_explicit:
+            if p.search(text):
+                return "strong", p.pattern
+
+        # 2. 方向互斥排除（如只监听求购时排除卖家出售广告）
+        for p in dir_exclude:
+            if p.search(text):
+                return None
+
+        # 3. 软求购（需搭配标的词，且不能是普通技术/使用讨论）
+        if buy_soft and not NOISE_DISCUSSION_RE.search(text):
+            for p in buy_soft:
+                if p.search(text):
+                    return "strong", p.pattern
+
+        # 4. 出售规则（仅当启用了 sell 方向时）
+        if "sell" in dirs:
+            for p in pats.get("sell", []):
+                if p.search(text):
+                    return "strong", p.pattern
+
+        # 5. 弱匹配（长距离高置信求购）
+        for p in pats.get("weak", []):
+            if p.search(text) and not any(d.search(text) for d in dir_exclude):
+                return "weak", p.pattern
+        return None
+
+    # 兼容旧版直接配置 patterns 的逻辑
     for p in pats.get("strong", []):
         if p.search(text):
             return "strong", p.pattern

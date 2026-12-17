@@ -622,6 +622,10 @@ def api_open_link(body: dict) -> tuple[int, dict]:
     req_client = body.get("client")
     client_id = str(cfg.get("tg_client") or "" if req_client is None else req_client).strip()
     clients = {c["id"]: c for c in detect_tg_clients()}
+    if client_id == "browser":
+        if sys.platform == "darwin":
+            subprocess.Popen(["open", link], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return 200, {"ok": True, "client": "浏览器", "url": link, "mode": "browser"}
     if client_id:
         if client_id not in clients:
             return 400, {"ok": False, "error": f"未找到指定的客户端：{client_id}"}
@@ -654,7 +658,7 @@ def api_save_telegram_config(body: dict) -> tuple[int, dict]:
         cfg["app_version"] = ver
     if "tg_client" in body:
         client_id = str(body.get("tg_client") or "").strip()
-        if client_id:
+        if client_id and client_id != "browser":
             valid_ids = {c["id"] for c in detect_tg_clients()}
             if client_id not in valid_ids:
                 return 400, {"ok": False, "error": "所选 Telegram 客户端不存在"}
@@ -772,6 +776,28 @@ def api_toggle_group(chat_id: int, enabled: bool) -> dict:
     return {"ok": True, "chat_id": chat_id, "enabled": bool(enabled)}
 
 
+def api_groups_batch_toggle(body: dict) -> tuple[int, dict]:
+    raw_ids = body.get("chat_ids")
+    if not isinstance(raw_ids, list) or not raw_ids:
+        return 400, {"ok": False, "error": "请先选择要操作的群聊"}
+    try:
+        chat_ids = list({int(x) for x in raw_ids})
+    except (TypeError, ValueError):
+        return 400, {"ok": False, "error": "chat_ids 参数无效"}
+    enabled = bool(body.get("enabled"))
+    db = watch.open_db(load_cfg())
+    try:
+        placeholders = ",".join("?" for _ in chat_ids)
+        cur = db.execute(
+            f"UPDATE groups SET enabled=?, updated_at=? WHERE chat_id IN ({placeholders})",
+            [1 if enabled else 0, int(time.time()), *chat_ids],
+        )
+        db.commit()
+        return 200, {"ok": True, "updated": cur.rowcount, "enabled": enabled}
+    finally:
+        db.close()
+
+
 def api_sync_groups() -> tuple[int, dict]:
     if qrman.snapshot()["state"] in ("starting", "waiting"):
         return 409, {"ok": False, "error": "正在登录中，请等登录完成后同步"}
@@ -834,7 +860,7 @@ def api_hits(limit: int = 50) -> list[dict]:
     db = watch.open_db(load_cfg())
     try:
         rows = db.execute(
-            "SELECT id,level,date,chat_title,chat_username,sender_name,sender_username,text,link "
+            "SELECT id,level,pattern,date,chat_title,chat_username,sender_name,sender_username,text,link "
             "FROM candidates ORDER BY id DESC LIMIT ?",
             (limit,),
         ).fetchall()
@@ -842,11 +868,58 @@ def api_hits(limit: int = 50) -> list[dict]:
         db.close()
     return [
         {
-            "id": r[0], "level": r[1], "date": r[2], "chat_title": r[3], "chat_username": r[4] or "",
-            "sender_name": r[5] or "", "sender_username": r[6] or "", "text": r[7] or "", "link": r[8] or "",
+            "id": r[0], "level": r[1], "pattern": r[2] or "", "date": r[3], "chat_title": r[4], "chat_username": r[5] or "",
+            "sender_name": r[6] or "", "sender_username": r[7] or "", "text": r[8] or "", "link": r[9] or "",
         }
         for r in rows
     ]
+
+
+def api_hits_delete(body: dict) -> tuple[int, dict]:
+    raw_ids = body.get("ids")
+    if raw_ids is None and body.get("id") is not None:
+        raw_ids = [body.get("id")]
+    if not isinstance(raw_ids, list) or not raw_ids:
+        return 400, {"ok": False, "error": "请先选择要删除的命中记录"}
+    try:
+        ids = list({int(x) for x in raw_ids})
+    except (TypeError, ValueError):
+        return 400, {"ok": False, "error": "ids 参数无效"}
+    db = watch.open_db(load_cfg())
+    try:
+        placeholders = ",".join("?" for _ in ids)
+        cur = db.execute(f"DELETE FROM candidates WHERE id IN ({placeholders})", ids)
+        db.commit()
+        return 200, {"ok": True, "deleted": cur.rowcount}
+    finally:
+        db.close()
+
+
+def api_hits_clear(body: dict) -> tuple[int, dict]:
+    scope = str(body.get("scope") or "all").strip()
+    db = watch.open_db(load_cfg())
+    try:
+        if scope == "all":
+            cur = db.execute("DELETE FROM candidates")
+        elif scope == "weak":
+            cur = db.execute("DELETE FROM candidates WHERE level='weak'")
+        elif scope == "strong":
+            cur = db.execute("DELETE FROM candidates WHERE level='strong'")
+        elif scope == "before_days":
+            try:
+                days = int(body.get("days") or 7)
+            except (TypeError, ValueError):
+                return 400, {"ok": False, "error": "days 参数无效"}
+            if days < 1:
+                return 400, {"ok": False, "error": "days 必须大于等于 1"}
+            cutoff = int(time.time()) - days * 86400
+            cur = db.execute("DELETE FROM candidates WHERE COALESCE(NULLIF(date, 0), created_at) < ?", (cutoff,))
+        else:
+            return 400, {"ok": False, "error": f"不支持的清理范围：{scope}"}
+        db.commit()
+        return 200, {"ok": True, "deleted": cur.rowcount, "scope": scope}
+    finally:
+        db.close()
 
 
 def api_scan() -> tuple[int, dict]:
@@ -1299,6 +1372,15 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 res = api_toggle_group(cid, bool(body.get("enabled")))
                 self._json(200 if res.get("ok") else 404, res)
+            elif path == "/api/groups/batch-toggle":
+                status, res = api_groups_batch_toggle(body)
+                self._json(status, res)
+            elif path == "/api/hits/delete":
+                status, res = api_hits_delete(body)
+                self._json(status, res)
+            elif path == "/api/hits/clear":
+                status, res = api_hits_clear(body)
+                self._json(status, res)
             elif path == "/api/intent":
                 status, res = api_save_intent(body)
                 self._json(status, res)
