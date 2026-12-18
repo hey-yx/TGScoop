@@ -6,11 +6,12 @@ TGScoop 是一个本地运行的 Telegram 群聊意向监听工具：增量扫�
 
 ## 核心功能
 
-- **命中队列**：在网页端查看命中列表（支持全部 / 强意向 / 弱意向筛选）、完整上下文与原消息链接，支持一键复制或直接拉起本机 Telegram / AyuGram / 浏览器打开。
-- **监听规则**：可视化配置求购 / 出售意向方向、产品关键词、排除词与补充说明。
-- **群聊范围**：同步已加入的 Telegram 群聊，按群名或 `@username` 搜索，一键开关各群监听状态。
-- **多渠道推送**：支持 13 种通知渠道（Telegram Bot、企业微信、飞书、钉钉、Slack、Bark、Server酱、PushPlus、ntfy、Discord、SMTP 邮件、通用 Webhook），每条渠道可独立启用与测试。
-- **定时调度**：支持扫码登录与两步验证（2FA），可自定义扫描间隔与每日汇总时间（北京时间），界面支持亮/暗主题切换。
+- **多账号同步与隔离**：支持绑定多个 Telegram 账号同时监听，支持按账号独立配置代理（SOCKS5/HTTP）、独立设备指纹与 `api_id`/`api_hash`、错峰扫描与异常隔离，重复群聊自动去重。
+- **群聊范围与失效标记**：一键同步已加入群聊，按群名或 `@username` 搜索与批量开关；已退出或被移出的群会自动标为「已失效/已移出」，由你手动确认删除。
+- **意向识别与发送人提取**：增量扫描消息，按求购 / 出售方向、产品词与排除词筛选强弱意向；自动提取发送人数字 ID 与 `@username`，支持一键复制 ID 或直接拉起客户端私聊。
+- **命中队列**：支持按全部 / 强意向 / 弱意向筛选查看上下文，支持原消息直达跳转（本机 Telegram / AyuGram / 浏览器）。
+- **多渠道推送与定时汇总**：支持 13 种通知渠道（Telegram Bot、企业微信、飞书、钉钉、Slack、Bark、Server酱、PushPlus、ntfy、Discord、SMTP 邮件、通用 Webhook），支持随机抖动（Jitter）定时增量扫描与每日定时汇总。
+- **本地 Web 控制台**：内置扫码登录与两步验证（2FA）、亮/暗双主题、五档视口自适应，数据全部保存在本地。
 
 ## AI 一键部署与配置提示词
 
@@ -19,7 +20,7 @@ TGScoop 是一个本地运行的 Telegram 群聊意向监听工具：增量扫�
 ```text
 请帮我部署并配置当前目录的 TGScoop 项目，按以下流程执行：
 
-1. 检查环境并安装依赖：确认 python3 可用，如无 .venv 则创建虚拟环境并安装 telethon（.venv/bin/pip install telethon）。
+1. 检查环境并安装依赖：确认 python3 可用，如无 .venv 则创建虚拟环境并安装依赖（.venv/bin/pip install telethon "python-socks[asyncio]"）。
 2. 询问我的监听需求（用简洁的选择题或短问句一次问完）：
    - 想监控什么产品/服务？（列出关键词，如 cursor、claude、workbuddy 等）
    - 监听方向：只看求购、只看出售，还是两者都要？
@@ -36,7 +37,7 @@ TGScoop 是一个本地运行的 Telegram 群聊意向监听工具：增量扫�
 
 ```bash
 python3 -m venv .venv
-.venv/bin/pip install telethon
+.venv/bin/pip install telethon "python-socks[asyncio]"
 ./run_ui.sh
 ```
 

@@ -1002,6 +1002,48 @@
   }
   .shake { animation: error-shake 320ms var(--zen-ease-out); }
 
+  /* accordion 手风琴展开动效（单账号隔离配置抽屉） */
+  .acc-card {
+    border: 1px solid var(--zen-border-muted);
+    border-radius: var(--zen-radius-lg);
+    background: var(--zen-surface);
+    transition: border-color 150ms var(--zen-ease);
+  }
+  .acc-card:hover { border-color: var(--zen-border); }
+  .acc-drawer {
+    display: grid;
+    grid-template-rows: 0fr;
+    opacity: 0;
+    transition: grid-template-rows 220ms var(--zen-ease-out), opacity 180ms var(--zen-ease-out);
+  }
+  .acc-drawer.open {
+    grid-template-rows: 1fr;
+    opacity: 1;
+  }
+  .acc-drawer-inner {
+    overflow: hidden;
+  }
+
+  /* 表格/列表首屏前 10 行轻量交错揭示 */
+  @keyframes row-reveal {
+    from { opacity: 0; transform: translateY(5px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  .row-reveal {
+    animation: row-reveal 200ms var(--zen-ease-out) both;
+  }
+  .row-reveal:nth-child(1) { animation-delay: 0ms; }
+  .row-reveal:nth-child(2) { animation-delay: 24ms; }
+  .row-reveal:nth-child(3) { animation-delay: 48ms; }
+  .row-reveal:nth-child(4) { animation-delay: 72ms; }
+  .row-reveal:nth-child(5) { animation-delay: 96ms; }
+  .row-reveal:nth-child(6) { animation-delay: 120ms; }
+  .row-reveal:nth-child(7) { animation-delay: 144ms; }
+  .row-reveal:nth-child(8) { animation-delay: 168ms; }
+  .row-reveal:nth-child(9) { animation-delay: 192ms; }
+  .row-reveal:nth-child(10) { animation-delay: 216ms; }
+  .row-reveal:nth-child(n+11) { animation: none; }
+
   /* 移动端抽屉遮罩 */
   .drawer-backdrop {
     display: none;
@@ -1177,6 +1219,8 @@ const STATE = {
   selectedGroupIds: new Set(),
   channelCat: "workplace",
   qrTimer: null,
+  pollTimer: null,
+  polling: false,
 };
 
 const VIEW_TITLES = {
@@ -1551,7 +1595,7 @@ function renderHitsView(actions, mount) {
       <div class="metric-item"><span class="metric-label">队列条数</span><span class="metric-val">${STATE.hits.length}</span></div>
       <div class="metric-item"><span class="metric-label">启用群聊</span><span class="metric-val">${d.scan.groups_enabled}/${d.scan.groups_total}</span></div>
       <div class="metric-item"><span class="metric-label">最近扫描</span><span class="metric-val">${fmtTs(d.scan.last_ok_at)}</span></div>
-      <div class="metric-item"><span class="metric-label">下次自动</span><span class="metric-val">${fmtTs(d.schedule.next_scan_at)}</span></div>
+      <div class="metric-item"><span class="metric-label">下次自动</span><span class="metric-val">${fmtTs(d.schedule.alert_next_ts)}</span></div>
     </div>
   `;
 
@@ -1600,7 +1644,12 @@ function renderHitsView(actions, mount) {
       <div class="detail-body">${esc(selected.text || "")}</div>
       <div class="kv-grid">
         <div class="kv-k">发送人</div>
-        <div class="kv-v">${esc(selected.sender_name || "—")} ${selected.sender_username ? `(@${esc(selected.sender_username)})` : ""}</div>
+        <div class="kv-v" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <span>${esc(selected.sender_name || "—")} ${selected.sender_username ? `(@${esc(selected.sender_username)})` : ""}</span>
+          ${selected.sender_id ? `<code style="font-size:12px;padding:1px 6px;border-radius:4px;background:var(--zen-surface-2)">ID: ${selected.sender_id}</code>` : ""}
+          ${selected.sender_id ? `<button class="btn btn-sm" id="copySenderIdBtn" title="复制发送人数字 ID">复制 ID</button>` : ""}
+          ${(selected.sender_username || selected.sender_id) ? `<button class="btn btn-sm" id="openDmBtn" title="通过配置的客户端打开私聊">打开私聊</button>` : ""}
+        </div>
         <div class="kv-k">消息时间</div>
         <div class="kv-v">${fmtTs(selected.date)}</div>
         <div class="kv-k">命中规则</div>
@@ -1735,6 +1784,17 @@ function renderHitsView(actions, mount) {
       }
     };
   }
+  if ($("#copySenderIdBtn", mount) && selected && selected.sender_id) {
+    $("#copySenderIdBtn", mount).onclick = (e) => copyText(String(selected.sender_id), e.currentTarget);
+  }
+  if ($("#openDmBtn", mount) && selected && (selected.sender_username || selected.sender_id)) {
+    $("#openDmBtn", mount).onclick = () => {
+      const url = selected.sender_username
+        ? `https://t.me/${selected.sender_username}`
+        : `tg://user?id=${selected.sender_id}`;
+      openConfiguredLink(url);
+    };
+  }
   if ($("#openLinkBtn", mount) && selected) {
     $("#openLinkBtn", mount).onclick = () => openConfiguredLink(selected.link);
   }
@@ -1841,11 +1901,13 @@ function renderGroupsView(actions, mount) {
   actions.appendChild(syncBtn);
 
   const allGroups = STATE.groups;
-  const enabledTotal = allGroups.filter((g) => g.enabled).length;
-  const disabledTotal = allGroups.length - enabledTotal;
+  const enabledTotal = allGroups.filter((g) => g.enabled && !g.stale).length;
+  const staleTotal = allGroups.filter((g) => g.stale).length;
+  const disabledTotal = allGroups.filter((g) => !g.enabled && !g.stale).length;
   const visibleGroups = allGroups.filter((g) => {
-    if (STATE.groupFilter === "enabled") return g.enabled;
-    if (STATE.groupFilter === "disabled") return !g.enabled;
+    if (STATE.groupFilter === "enabled") return g.enabled && !g.stale;
+    if (STATE.groupFilter === "disabled") return !g.enabled && !g.stale;
+    if (STATE.groupFilter === "stale") return !!g.stale;
     return true;
   });
 
@@ -1861,7 +1923,7 @@ function renderGroupsView(actions, mount) {
     ? visibleGroups.map((g) => {
         const isChecked = STATE.selectedGroupIds.has(g.chat_id);
         return `
-        <tr>
+        <tr class="row-reveal">
           <td style="width:40px">
             <label class="checkbox-wrap" aria-label="选择 ${esc(g.title)}">
               <input type="checkbox" class="grp-select" data-id="${g.chat_id}" ${isChecked ? "checked" : ""}>
@@ -1869,15 +1931,23 @@ function renderGroupsView(actions, mount) {
             </label>
           </td>
           <td>
-            <div style="font-weight:500;word-break:break-word">${esc(g.title || "未命名群聊")}</div>
-            ${g.username ? `<div style="font-size:12px;color:var(--zen-fg-muted)">@${esc(g.username)}</div>` : ""}
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+              <span style="font-weight:500;word-break:break-word;${g.stale ? "color:var(--zen-fg-muted);text-decoration:line-through" : ""}">${esc(g.title || "未命名群聊")}</span>
+              ${g.stale ? `<span style="font-size:11px;padding:1px 6px;border-radius:4px;background:rgba(239,68,68,.12);color:#dc2626;font-weight:500">已失效/已移出</span>` : ""}
+            </div>
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:2px">
+              ${g.username ? `<span style="font-size:12px;color:var(--zen-fg-muted)">@${esc(g.username)}</span>` : ""}
+              ${Array.isArray(g.accounts) && g.accounts.length ? g.accounts.map((a) => `<span style="font-size:11px;padding:1px 6px;border-radius:4px;background:var(--zen-surface-2);color:var(--zen-fg-muted)">${esc(a)}</span>`).join("") : ""}
+            </div>
           </td>
           <td style="font-family:var(--zen-mono);font-size:12px;color:var(--zen-fg-muted)">${g.chat_id}</td>
           <td style="text-align:right">
-            <label class="switch" title="${g.enabled ? "已启用监听" : "已停用监听"}">
-              <input type="checkbox" class="grp-toggle" data-id="${g.chat_id}" ${g.enabled ? "checked" : ""} aria-label="切换 ${esc(g.title)} 监听状态">
-              <span class="switch-track"><span class="switch-thumb"></span></span>
-            </label>
+            ${g.stale
+              ? `<button class="btn btn-sm btn-danger grp-delete" data-id="${g.chat_id}">删除</button>`
+              : `<label class="switch" title="${g.enabled ? "已启用监听" : "已停用监听"}">
+                  <input type="checkbox" class="grp-toggle" data-id="${g.chat_id}" ${g.enabled ? "checked" : ""} aria-label="切换 ${esc(g.title)} 监听状态">
+                  <span class="switch-track"><span class="switch-thumb"></span></span>
+                </label>`}
           </td>
         </tr>
       `;
@@ -1891,12 +1961,15 @@ function renderGroupsView(actions, mount) {
         <button class="btn btn-sm ${STATE.groupFilter === "all" ? "btn-primary" : ""}" data-gfilter="all">全部 (${allGroups.length})</button>
         <button class="btn btn-sm ${STATE.groupFilter === "enabled" ? "btn-primary" : ""}" data-gfilter="enabled">已启用 (${enabledTotal})</button>
         <button class="btn btn-sm ${STATE.groupFilter === "disabled" ? "btn-primary" : ""}" data-gfilter="disabled">未启用 (${disabledTotal})</button>
+        ${staleTotal > 0 || STATE.groupFilter === "stale" ? `<button class="btn btn-sm ${STATE.groupFilter === "stale" ? "btn-danger" : ""}" data-gfilter="stale">已失效 (${staleTotal})</button>` : ""}
       </div>
       <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+        ${staleTotal > 0 ? `<button class="btn btn-sm btn-danger" id="clearStaleGroupsBtn">清理全部已失效 (${staleTotal})</button>` : ""}
         ${checkedCount > 0 ? `
           <span style="font-size:12px;color:var(--zen-fg-muted)">已选 ${checkedCount} 个</span>
           <button class="btn btn-sm btn-primary" id="batchEnableGroupsBtn">批量启用</button>
           <button class="btn btn-sm" id="batchDisableGroupsBtn">批量停用</button>
+          <button class="btn btn-sm btn-danger" id="batchDeleteGroupsBtn">批量删除</button>
           <button class="btn btn-sm btn-ghost" id="clearGroupSelBtn">取消选择</button>
         ` : visibleGroups.length > 0 ? `
           <button class="btn btn-sm" id="enableAllVisibleBtn">启用当前列表</button>
@@ -1926,7 +1999,8 @@ function renderGroupsView(actions, mount) {
     syncBtn.disabled = true;
     try {
       const res = await api("/api/groups/sync", { method: "POST", body: "{}" });
-      toast(`已同步 ${res.synced ?? res.count ?? 0} 个群聊`);
+      const staleMsg = res.stale_marked ? `，发现 ${res.stale_marked} 个失效群` : "";
+      toast(`已同步 ${res.synced ?? res.count ?? 0} 个群聊${staleMsg}`);
       await loadState();
       renderView();
     } catch (e) {
@@ -2008,6 +2082,46 @@ function renderGroupsView(actions, mount) {
   if ($("#disableAllVisibleBtn", mount)) {
     $("#disableAllVisibleBtn", mount).onclick = () => batchToggleGroups(visibleGroups.map((g) => g.chat_id), false);
   }
+
+  if ($("#clearStaleGroupsBtn", mount)) {
+    $("#clearStaleGroupsBtn", mount).onclick = async () => {
+      try {
+        const res = await api("/api/groups/delete", { method: "POST", body: JSON.stringify({ stale_only: true }) });
+        toast(`已清理 ${res.deleted ?? 0} 个失效群聊`);
+        await loadState();
+        renderView();
+      } catch (e) {
+        toast(e.message, true);
+      }
+    };
+  }
+  if ($("#batchDeleteGroupsBtn", mount)) {
+    $("#batchDeleteGroupsBtn", mount).onclick = async () => {
+      const ids = checkedVisible.map((g) => g.chat_id);
+      if (!ids.length) return;
+      try {
+        const res = await api("/api/groups/delete", { method: "POST", body: JSON.stringify({ chat_ids: ids }) });
+        toast(`已删除 ${res.deleted ?? ids.length} 个群聊`);
+        STATE.selectedGroupIds.clear();
+        await loadState();
+        renderView();
+      } catch (e) {
+        toast(e.message, true);
+      }
+    };
+  }
+  $$(".grp-delete", mount).forEach((btn) => {
+    btn.onclick = async () => {
+      try {
+        await api("/api/groups/delete", { method: "POST", body: JSON.stringify({ chat_id: Number(btn.dataset.id) }) });
+        toast("已删除该失效群聊");
+        await loadState();
+        renderView();
+      } catch (e) {
+        toast(e.message, true);
+      }
+    };
+  });
 
   $$(".grp-toggle", mount).forEach((el) => {
     el.onchange = async () => {
@@ -2271,18 +2385,92 @@ function renderAccountView(actions, mount) {
   const tg = d.telegram || {};
   const login = d.login || {};
   const sched = d.schedule || {};
+  const accounts = (d.auth && Array.isArray(d.auth.accounts)) ? d.auth.accounts : [];
+
+  const accountRows = accounts.length
+    ? accounts.map((acc) => {
+        const statusBadge = acc.authorized
+          ? `<span style="font-size:11px;padding:2px 7px;border-radius:99px;background:rgba(16,185,129,.12);color:#059669;font-weight:500">已连接</span>`
+          : `<span style="font-size:11px;padding:2px 7px;border-radius:99px;background:rgba(239,68,68,.12);color:#dc2626;font-weight:500">未登录</span>`;
+        const nameText = acc.user || acc.label || acc.id;
+        const proxyLabel = acc.proxy ? acc.proxy.replace(/:\/\/[^@]+@/, "://***@") : "直连（本机 IP）";
+        return `
+          <div class="acc-card" data-acc-card="${esc(acc.id)}">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 14px;flex-wrap:wrap">
+              <div style="display:flex;flex-direction:column;gap:4px;min-width:200px;flex:1">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                  <strong style="font-size:13.5px">${esc(nameText)}</strong>
+                  ${acc.label && acc.user ? `<span style="font-size:11px;padding:1px 6px;border-radius:4px;background:var(--zen-surface-sunken);color:var(--zen-fg-muted)">${esc(acc.label)}</span>` : ""}
+                  ${statusBadge}
+                  ${!acc.enabled ? `<span style="font-size:11px;color:var(--zen-fg-muted)">(已停用)</span>` : ""}
+                </div>
+                <div style="font-size:12px;color:var(--zen-fg-muted);display:flex;gap:10px;flex-wrap:wrap;font-variant-numeric:tabular-nums">
+                  <span>群聊: ${acc.groups_count ?? 0} 个</span>
+                  <span>出口: <code>${esc(proxyLabel)}</code></span>
+                  <span>指纹: <code>${esc(acc.device_model || "TGScoop")} · ${esc(acc.system_version || "macOS")}</code></span>
+                </div>
+                ${acc.last_error ? `<div style="font-size:12px;color:var(--zen-error)">最近异常（已隔离）: ${esc(acc.last_error)}</div>` : ""}
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                <label class="switch" title="${acc.enabled ? "已启用监听" : "已停用监听"}" aria-label="切换 ${esc(nameText)} 启用状态">
+                  <input type="checkbox" class="acc-toggle" data-id="${esc(acc.id)}" ${acc.enabled ? "checked" : ""}>
+                  <span class="switch-track"><span class="switch-thumb"></span></span>
+                </label>
+                <button class="btn btn-sm acc-cfg-toggle" data-id="${esc(acc.id)}">隔离配置</button>
+                ${acc.authorized
+                  ? `<button class="btn btn-sm acc-logout" data-id="${esc(acc.id)}">退出</button>`
+                  : `<button class="btn btn-sm btn-primary acc-login" data-id="${esc(acc.id)}">扫码登录</button>`}
+                <button class="btn btn-sm btn-danger acc-delete" data-id="${esc(acc.id)}">移除</button>
+              </div>
+            </div>
+            <div class="acc-drawer" data-acc-drawer="${esc(acc.id)}">
+              <div class="acc-drawer-inner">
+                <div style="padding:12px 14px;border-top:1px solid var(--zen-border-muted);background:var(--zen-surface-raised)">
+                  <div class="field-grid">
+                    <div class="field">
+                      <label class="field-label">账号备注</label>
+                      <input class="input acc-inp-label" value="${esc(acc.label || "")}" placeholder="例如：备用小号1">
+                    </div>
+                    <div class="field">
+                      <label class="field-label">独立代理（IP 隔离）</label>
+                      <input class="input acc-inp-proxy" value="${esc(acc.proxy || "")}" placeholder="留空直连，如 socks5://127.0.0.1:7890">
+                    </div>
+                    <div class="field">
+                      <label class="field-label">设备标识 (device_model)</label>
+                      <input class="input acc-inp-dm" value="${esc(acc.device_model || "")}" placeholder="如 iPhone 15 Pro（禁止 Desktop）">
+                    </div>
+                    <div class="field">
+                      <label class="field-label">系统版本 / 客户端版本</label>
+                      <div style="display:flex;gap:8px">
+                        <input class="input acc-inp-sv" value="${esc(acc.system_version || "")}" placeholder="iOS 17.6">
+                        <input class="input acc-inp-av" value="${esc(acc.app_version || "")}" placeholder="10.14.1" style="max-width:110px">
+                      </div>
+                    </div>
+                    <div class="field">
+                      <label class="field-label">独立 API ID（留空用全局）</label>
+                      <input class="input acc-inp-apiid" value="${acc.api_id ? esc(acc.api_id) : ""}" placeholder="例如 12345678">
+                    </div>
+                    <div class="field">
+                      <label class="field-label">独立 API Hash（留空不变）</label>
+                      <input class="input acc-inp-apihash" type="password" placeholder="${acc.has_api_hash ? "已设置（留空保持不变）" : "32 位字符，留空用全局"}">
+                    </div>
+                  </div>
+                  <div style="display:flex;align-items:center;justify-content:space-between;margin-top:10px;gap:8px;flex-wrap:wrap">
+                    <span style="font-size:12px;color:var(--zen-fg-muted)">会话文件: <code>${esc(acc.session)}</code>（多账号扫描自动错峰 1.5–3.5s）</span>
+                    <button class="btn btn-sm btn-primary acc-cfg-save" data-id="${esc(acc.id)}">保存隔离配置</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        `;
+      }).join("")
+    : `<div class="notice">暂无账号，请点击右上角「+ 添加账号」扫码登录。</div>`;
 
   let loginArea = "";
-  if (d.auth.ok) {
+  if (login.state === "password_required") {
     loginArea = `
-      <div class="notice notice-ok" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
-        <div>已登录账号：<strong>${esc(d.auth.user)}</strong>（设备标识：<code>${esc(tg.device_model)}</code>）</div>
-        <button class="btn btn-sm btn-danger" id="tgLogoutBtn">退出当前监听会话</button>
-      </div>
-    `;
-  } else if (login.state === "password_required") {
-    loginArea = `
-      <div class="field-grid" style="max-width:360px">
+      <div class="field-grid" style="max-width:360px;margin-top:12px">
         <div class="field">
           <label class="field-label" for="tg2faInput">两步验证密码</label>
           <input class="input" id="tg2faInput" type="password" placeholder="输入 Telegram 两步验证密码">
@@ -2290,13 +2478,13 @@ function renderAccountView(actions, mount) {
         <div><button class="btn btn-primary" id="tg2faBtn">提交密码</button></div>
       </div>
     `;
-  } else {
+  } else if (login.state === "starting" || login.state === "waiting" || login.error) {
     loginArea = `
-      <div style="display:flex;gap:20px;align-items:flex-start;flex-wrap:wrap">
+      <div style="display:flex;gap:20px;align-items:flex-start;flex-wrap:wrap;margin-top:12px;padding:12px;border:1px solid var(--zen-border);border-radius:8px">
         <div class="qr-box">
           ${login.state === "waiting"
             ? `<img src="/api/login/qr.png?t=${login.seq}" alt="Telegram 登录二维码">`
-            : `<span style="font-size:12px;color:#737373;text-align:center">点击右侧按钮生成二维码</span>`}
+            : `<span style="font-size:12px;color:#737373;text-align:center">${login.state === "starting" ? "正在生成二维码…" : "等待扫码"}</span>`}
         </div>
         <div style="display:flex;flex-direction:column;gap:10px;max-width:380px">
           <div style="font-size:13px;color:var(--zen-fg-muted)">
@@ -2304,7 +2492,7 @@ function renderAccountView(actions, mount) {
           </div>
           ${login.error ? `<div class="notice notice-err">${esc(login.error)}</div>` : ""}
           <div>
-            <button class="btn btn-primary" id="startQrBtn">${login.state === "waiting" ? "刷新二维码" : "生成登录二维码"}</button>
+            <button class="btn btn-primary btn-sm" id="startQrBtn">${login.state === "waiting" ? "刷新二维码" : "重新生成二维码"}</button>
           </div>
         </div>
       </div>
@@ -2314,7 +2502,16 @@ function renderAccountView(actions, mount) {
   mount.innerHTML = `
     <div class="content-pad">
       <div class="section-block">
-        <h2 class="section-title">Telegram 账号连接</h2>
+        <div class="section-head">
+          <div>
+            <h2 class="section-title">Telegram 账号连接（支持多账号同步）</h2>
+            <p class="section-desc">可绑定多个 Telegram 账号同时同步群聊与监听。同步时会自动清理已退出或被踢出的失效群，重复群聊自动去重扫描。</p>
+          </div>
+          <button class="btn btn-primary btn-sm" id="addAccountBtn">+ 添加账号</button>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
+          ${accountRows}
+        </div>
         ${loginArea}
       </div>
 
@@ -2379,9 +2576,113 @@ function renderAccountView(actions, mount) {
     </div>
   `;
 
+  if ($("#addAccountBtn", mount)) {
+    $("#addAccountBtn", mount).onclick = async () => {
+      await api("/api/login/qr/start", { method: "POST", body: JSON.stringify({ new: true }) });
+      pollQrStatus();
+      await loadState();
+      renderView();
+    };
+  }
+
+  $$(".acc-login", mount).forEach((btn) => {
+    btn.onclick = async () => {
+      await api("/api/login/qr/start", { method: "POST", body: JSON.stringify({ account_id: btn.dataset.id }) });
+      pollQrStatus();
+      await loadState();
+      renderView();
+    };
+  });
+
+  $$(".acc-cfg-toggle", mount).forEach((btn) => {
+    btn.onclick = () => {
+      const drawer = mount.querySelector(`.acc-drawer[data-acc-drawer="${CSS.escape(btn.dataset.id)}"]`);
+      if (drawer) drawer.classList.toggle("open");
+    };
+  });
+
+  $$(".acc-cfg-save", mount).forEach((btn) => {
+    btn.onclick = async () => {
+      const id = btn.dataset.id;
+      const card = mount.querySelector(`.acc-card[data-acc-card="${CSS.escape(id)}"]`);
+      if (!card) return;
+      btn.disabled = true;
+      try {
+        await api("/api/accounts/config", {
+          method: "POST",
+          body: JSON.stringify({
+            account_id: id,
+            label: card.querySelector(".acc-inp-label").value.trim(),
+            proxy: card.querySelector(".acc-inp-proxy").value.trim(),
+            device_model: card.querySelector(".acc-inp-dm").value.trim(),
+            system_version: card.querySelector(".acc-inp-sv").value.trim(),
+            app_version: card.querySelector(".acc-inp-av").value.trim(),
+            api_id: card.querySelector(".acc-inp-apiid").value.trim(),
+            api_hash: card.querySelector(".acc-inp-apihash").value.trim(),
+          }),
+        });
+        toast("隔离配置已保存");
+        await loadState();
+        renderView();
+      } catch (e) {
+        shakeEl(card);
+        toast(e.message, true);
+      } finally {
+        btn.disabled = false;
+      }
+    };
+  });
+
+  $$(".acc-toggle", mount).forEach((el) => {
+    el.onchange = async () => {
+      try {
+        await api("/api/accounts/toggle", {
+          method: "POST",
+          body: JSON.stringify({ account_id: el.dataset.id, enabled: el.checked }),
+        });
+        toast(el.checked ? "已启用该账号" : "已停用该账号");
+        await loadState();
+        renderView();
+      } catch (e) {
+        el.checked = !el.checked;
+        toast(e.message, true);
+      }
+    };
+  });
+
+  $$(".acc-logout", mount).forEach((btn) => {
+    btn.onclick = async () => {
+      const ok = await confirmModal("退出监听会话", "仅退出 TGScoop 本身建立的这条会话，不会影响你手机或电脑上的桌面客户端。", "确认退出");
+      if (!ok) return;
+      try {
+        await api("/api/telegram/logout", { method: "POST", body: JSON.stringify({ account_id: btn.dataset.id }) });
+        toast("已安全退出该监听会话");
+        await loadState();
+        renderView();
+      } catch (e) {
+        toast(e.message, true);
+      }
+    };
+  });
+
+  $$(".acc-delete", mount).forEach((btn) => {
+    btn.onclick = async () => {
+      const ok = await confirmModal("移除账号", "移除后将清理该账号独占的群聊记录（其他账号仍在的群不受影响）。", "确认移除");
+      if (!ok) return;
+      try {
+        await api("/api/accounts/delete", { method: "POST", body: JSON.stringify({ account_id: btn.dataset.id }) });
+        toast("已移除账号");
+        await loadState();
+        renderView();
+      } catch (e) {
+        toast(e.message, true);
+      }
+    };
+  });
+
   if ($("#startQrBtn", mount)) {
     $("#startQrBtn", mount).onclick = async () => {
-      await api("/api/login/qr/start", { method: "POST", body: "{}" });
+      await api("/api/login/qr/start", { method: "POST", body: JSON.stringify({ account_id: login.account_id || "" }) });
       pollQrStatus();
       await loadState();
       renderView();
@@ -2396,21 +2697,6 @@ function renderAccountView(actions, mount) {
         await api("/api/login/password", { method: "POST", body: JSON.stringify({ password: pw }) });
         toast("已提交两步验证密码");
         pollQrStatus();
-      } catch (e) {
-        toast(e.message, true);
-      }
-    };
-  }
-
-  if ($("#tgLogoutBtn", mount)) {
-    $("#tgLogoutBtn", mount).onclick = async () => {
-      const ok = await confirmModal("退出监听会话", "仅退出 TGScoop 本身建立的这条会话，不会影响你手机或电脑上的桌面客户端。", "确认退出");
-      if (!ok) return;
-      try {
-        await api("/api/telegram/logout", { method: "POST", body: "{}" });
-        toast("已安全退出当前监听会话");
-        await loadState();
-        renderView();
       } catch (e) {
         toast(e.message, true);
       }
@@ -2483,6 +2769,92 @@ function pollQrStatus() {
   }, 1500);
 }
 
+/* 后台自动轮询新命中与状态 */
+async function pollUpdates() {
+  if (STATE.polling || document.hidden) return;
+  STATE.polling = true;
+  try {
+    const [state, hits] = await Promise.all([
+      api("/api/state"),
+      api("/api/hits?limit=60"),
+    ]);
+    const prevHits = STATE.hits || [];
+    const prevIds = new Set(prevHits.map((h) => h.id));
+    const prevSig = prevHits.map((h) => h.id).join(",");
+    const nextSig = hits.map((h) => h.id).join(",");
+    const hitsChanged = prevSig !== nextSig;
+
+    const prevStateSig = STATE.data
+      ? JSON.stringify({
+          auth: STATE.data.auth,
+          login: STATE.data.login,
+          scan: STATE.data.scan,
+          schedule: STATE.data.schedule,
+        })
+      : "";
+    const nextStateSig = JSON.stringify({
+      auth: state.auth,
+      login: state.login,
+      scan: state.scan,
+      schedule: state.schedule,
+    });
+    const stateChanged = prevStateSig !== nextStateSig;
+
+    if (!hitsChanged && !stateChanged) return;
+
+    const newHitsCount = prevIds.size > 0
+      ? hits.filter((h) => !prevIds.has(h.id)).length
+      : 0;
+
+    STATE.data = state;
+    STATE.hits = hits;
+    if (!STATE.selectedHitId && hits.length) {
+      STATE.selectedHitId = hits[0].id;
+    }
+    updateSidebarBadges();
+
+    if (newHitsCount > 0) {
+      toast(`发现 ${newHitsCount} 条新命中`);
+    }
+
+    const modalOpen = $("#modalBackdrop").classList.contains("open");
+    const activeEl = document.activeElement;
+    const editingMount = !!(
+      activeEl &&
+      $("#viewMount").contains(activeEl) &&
+      /^(INPUT|TEXTAREA|SELECT)$/.test(activeEl.tagName)
+    );
+    if (modalOpen || editingMount) return;
+
+    if (STATE.view === "hits") {
+      const qList = $(".queue-list");
+      const dPane = $(".detail-pane");
+      const qTop = qList ? qList.scrollTop : 0;
+      const dTop = dPane ? dPane.scrollTop : 0;
+      renderView();
+      const qListAfter = $(".queue-list");
+      const dPaneAfter = $(".detail-pane");
+      if (qListAfter) qListAfter.scrollTop = qTop;
+      if (dPaneAfter) dPaneAfter.scrollTop = dTop;
+    } else if (STATE.view === "account" && stateChanged) {
+      renderView();
+    }
+  } catch {
+    /* 静默忽略后台轮询偶发网络波动 */
+  } finally {
+    STATE.polling = false;
+  }
+}
+
+function startAutoPoll() {
+  clearInterval(STATE.pollTimer);
+  STATE.pollTimer = setInterval(pollUpdates, 12000);
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) pollUpdates();
+});
+
 /* 启动初始化 */
 (async function init() {
   const savedTheme = localStorage.getItem("tgscoop_theme") || "light";
@@ -2496,6 +2868,7 @@ function pollQrStatus() {
     toast("加载服务状态失败：" + e.message, true);
   }
   switchView(initialView, false);
+  startAutoPoll();
 })();
 </script>
 </body>

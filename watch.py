@@ -16,6 +16,7 @@ import asyncio
 import fcntl
 import json
 import os
+import random
 import re
 import sqlite3
 import sys
@@ -23,6 +24,7 @@ import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import urlparse
 
 from telethon import TelegramClient
 from telethon.errors import FloodWaitError, SessionPasswordNeededError
@@ -95,7 +97,7 @@ def open_db(cfg: dict) -> sqlite3.Connection:
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             level TEXT, pattern TEXT,
             chat_id INTEGER, chat_title TEXT, chat_username TEXT,
-            msg_id INTEGER, sender_name TEXT, sender_username TEXT,
+            msg_id INTEGER, sender_id INTEGER DEFAULT 0, sender_name TEXT, sender_username TEXT,
             date INTEGER, text TEXT, link TEXT,
             created_at INTEGER
         );
@@ -108,7 +110,16 @@ def open_db(cfg: dict) -> sqlite3.Connection:
             title TEXT,
             username TEXT,
             enabled INTEGER DEFAULT 1,
+            stale INTEGER DEFAULT 0,
             updated_at INTEGER
+        );
+        CREATE TABLE IF NOT EXISTS account_groups (
+            account_id TEXT NOT NULL,
+            chat_id INTEGER NOT NULL,
+            title TEXT,
+            username TEXT,
+            updated_at INTEGER,
+            PRIMARY KEY (account_id, chat_id)
         );
         """
     )
@@ -122,6 +133,28 @@ def open_db(cfg: dict) -> sqlite3.Connection:
             )
         db.execute("PRAGMA user_version = 1")
         db.commit()
+    if version < 2:
+        default_id = get_accounts(cfg)[0]["id"] if get_accounts(cfg) else "default"
+        now_ts = int(time.time())
+        for cid, t, u, upd in db.execute("SELECT chat_id, title, username, updated_at FROM groups").fetchall():
+            db.execute(
+                "INSERT OR IGNORE INTO account_groups(account_id,chat_id,title,username,updated_at) VALUES(?,?,?,?,?)",
+                (default_id, cid, t, u, upd or now_ts),
+            )
+        db.execute("PRAGMA user_version = 2")
+        db.commit()
+    if version < 3:
+        cols = {r[1] for r in db.execute("PRAGMA table_info(groups)").fetchall()}
+        if "stale" not in cols:
+            db.execute("ALTER TABLE groups ADD COLUMN stale INTEGER DEFAULT 0")
+        db.execute("PRAGMA user_version = 3")
+        db.commit()
+    if version < 4:
+        ccols = {r[1] for r in db.execute("PRAGMA table_info(candidates)").fetchall()}
+        if "sender_id" not in ccols:
+            db.execute("ALTER TABLE candidates ADD COLUMN sender_id INTEGER DEFAULT 0")
+        db.execute("PRAGMA user_version = 4")
+        db.commit()
     return db
 
 
@@ -134,30 +167,187 @@ def meta_set(db, key: str, value: str) -> None:
     db.execute("INSERT INTO meta(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (key, value))
 
 
+def get_accounts(cfg: dict) -> list[dict]:
+    """返回配置的 Telegram 账号列表；兼容单账号 session 字段。"""
+    raw = cfg.get("accounts")
+    if isinstance(raw, list) and raw:
+        out = []
+        seen_ids = set()
+        for idx, item in enumerate(raw):
+            if not isinstance(item, dict):
+                continue
+            sess = str(item.get("session") or "").strip()
+            if not sess:
+                continue
+            aid = str(item.get("id") or f"acc_{idx + 1}").strip()
+            if aid in seen_ids:
+                continue
+            seen_ids.add(aid)
+            out.append({
+                "id": aid,
+                "session": sess,
+                "label": str(item.get("label") or "").strip(),
+                "enabled": bool(item.get("enabled", True)),
+                "user": str(item.get("user") or "").strip(),
+                "proxy": str(item.get("proxy") or "").strip(),
+                "device_model": str(item.get("device_model") or "").strip(),
+                "system_version": str(item.get("system_version") or "").strip(),
+                "app_version": str(item.get("app_version") or "").strip(),
+                "lang_code": str(item.get("lang_code") or "").strip(),
+                "api_id": int(item["api_id"]) if item.get("api_id") else 0,
+                "api_hash": str(item.get("api_hash") or "").strip(),
+            })
+        if out:
+            return out
+    return [{
+        "id": "default",
+        "session": str(cfg.get("session") or "session/tgscoop"),
+        "label": "",
+        "enabled": True,
+        "user": "",
+        "proxy": "",
+        "device_model": "",
+        "system_version": "",
+        "app_version": "",
+        "lang_code": "",
+        "api_id": 0,
+        "api_hash": "",
+    }]
+
+
+FINGERPRINT_PRESETS = [
+    ("TGScoop Mac", "macOS 14.6", "1.0.2"),
+    ("iPhone 15 Pro", "iOS 17.6", "10.14.1"),
+    ("Pixel 8 Pro", "Android 14", "10.14.5"),
+    ("iPad Air M2", "iPadOS 17.6", "10.14.1"),
+    ("Galaxy S24", "Android 14", "10.13.2"),
+]
+
+
+def pick_fingerprint(existing: list[dict]) -> tuple[str, str, str]:
+    used = {str(a.get("device_model") or "").strip() for a in existing}
+    for dm, sv, av in FINGERPRINT_PRESETS:
+        if dm not in used:
+            return dm, sv, av
+    return FINGERPRINT_PRESETS[len(existing) % len(FINGERPRINT_PRESETS)]
+
+
+def parse_proxy(proxy_url: str):
+    """解析 socks5:// / socks4:// / http:// 代理串为 Telethon proxy 参数。"""
+    raw = (proxy_url or "").strip()
+    if not raw:
+        return None
+    u = urlparse(raw)
+    scheme = (u.scheme or "").lower()
+    if not u.hostname or not u.port:
+        raise ValueError("代理格式无效，示例：socks5://127.0.0.1:7890")
+    try:
+        import python_socks
+        type_map = {
+            "socks5": python_socks.ProxyType.SOCKS5,
+            "socks5h": python_socks.ProxyType.SOCKS5,
+            "socks4": python_socks.ProxyType.SOCKS4,
+            "http": python_socks.ProxyType.HTTP,
+            "https": python_socks.ProxyType.HTTP,
+        }
+    except ImportError:
+        import socks
+        type_map = {
+            "socks5": socks.SOCKS5,
+            "socks5h": socks.SOCKS5,
+            "socks4": socks.SOCKS4,
+            "http": socks.HTTP,
+            "https": socks.HTTP,
+        }
+    if scheme not in type_map:
+        raise ValueError(f"不支持的代理协议：{scheme}（支持 socks5 / socks4 / http）")
+    return (type_map[scheme], u.hostname, int(u.port), True, u.username, u.password)
+
+
 def upsert_group(db: sqlite3.Connection, chat_id: int, title: str, username: str | None, now: int) -> None:
-    """写入或更新群聊信息，保留已有的 enabled 启用状态。"""
+    """写入或更新群聊信息，保留已有的 enabled 启用状态并清除失效标记。"""
     db.execute(
         """
-        INSERT INTO groups(chat_id, title, username, enabled, updated_at)
-        VALUES(?, ?, ?, 1, ?)
+        INSERT INTO groups(chat_id, title, username, enabled, stale, updated_at)
+        VALUES(?, ?, ?, 1, 0, ?)
         ON CONFLICT(chat_id) DO UPDATE SET
             title=excluded.title,
             username=excluded.username,
+            stale=0,
             updated_at=excluded.updated_at
         """,
         (chat_id, title, username, now),
     )
 
 
-def make_client(cfg: dict) -> TelegramClient:
+def upsert_account_group(
+    db: sqlite3.Connection, account_id: str, chat_id: int, title: str, username: str | None, now: int
+) -> None:
+    """记录账号与群聊的归属关系。"""
+    db.execute(
+        """
+        INSERT INTO account_groups(account_id, chat_id, title, username, updated_at)
+        VALUES(?, ?, ?, ?, ?)
+        ON CONFLICT(account_id, chat_id) DO UPDATE SET
+            title=excluded.title,
+            username=excluded.username,
+            updated_at=excluded.updated_at
+        """,
+        (account_id, chat_id, title, username, now),
+    )
+
+
+def prune_account_groups(db: sqlite3.Connection, account_id: str, live_chat_ids: set[int]) -> int:
+    """清理指定账号下已退出/被踢出的群聊归属，并将不再属于任何账号的群标记为失效。"""
+    if live_chat_ids:
+        placeholders = ",".join("?" for _ in live_chat_ids)
+        db.execute(
+            f"DELETE FROM account_groups WHERE account_id=? AND chat_id NOT IN ({placeholders})",
+            [account_id, *live_chat_ids],
+        )
+    else:
+        db.execute("DELETE FROM account_groups WHERE account_id=?", (account_id,))
+    cur = db.execute(
+        """
+        UPDATE groups
+        SET stale=1, enabled=0
+        WHERE COALESCE(stale, 0)=0
+          AND chat_id NOT IN (SELECT DISTINCT chat_id FROM account_groups)
+        """
+    )
+    return cur.rowcount
+
+
+def delete_groups(db: sqlite3.Connection, chat_ids: list[int]) -> int:
+    """手动删除指定的群聊记录。"""
+    if not chat_ids:
+        return 0
+    placeholders = ",".join("?" for _ in chat_ids)
+    db.execute(f"DELETE FROM account_groups WHERE chat_id IN ({placeholders})", chat_ids)
+    cur = db.execute(f"DELETE FROM groups WHERE chat_id IN ({placeholders})", chat_ids)
+    return cur.rowcount
+
+
+def remove_account_groups(db: sqlite3.Connection, account_id: str) -> int:
+    """解绑账号时清理其群聊归属并同步标记失效群。"""
+    return prune_account_groups(db, account_id, set())
+
+
+def make_client(cfg: dict, session_path: str | None = None, account: dict | None = None) -> TelegramClient:
+    acc = account or {}
+    sess = session_path or acc.get("session") or cfg["session"]
+    proxy = parse_proxy(acc.get("proxy", "")) if acc.get("proxy") else None
+    api_id = int(acc.get("api_id") or cfg["api_id"])
+    api_hash = str(acc.get("api_hash") or cfg["api_hash"])
     return TelegramClient(
-        str(ROOT / cfg["session"]),
-        cfg["api_id"],
-        cfg["api_hash"],
-        device_model=cfg.get("device_model", "TGScoop"),
-        system_version=cfg.get("system_version", "macOS"),
-        app_version=cfg.get("app_version", "1.0.0"),
-        lang_code=cfg.get("lang_code", "zh"),
+        str(ROOT / sess),
+        api_id,
+        api_hash,
+        proxy=proxy,
+        device_model=acc.get("device_model") or cfg.get("device_model", "TGScoop"),
+        system_version=acc.get("system_version") or cfg.get("system_version", "macOS"),
+        app_version=acc.get("app_version") or cfg.get("app_version", "1.0.0"),
+        lang_code=acc.get("lang_code") or cfg.get("lang_code", "zh"),
         system_lang_code=cfg.get("system_lang_code", "zh-hans"),
     )
 
@@ -386,6 +576,8 @@ def fmt_candidate_line(c: dict, max_text: int) -> str:
     sender = c["sender_name"] or ""
     if c["sender_username"]:
         sender = f"{sender}(@{c['sender_username']})" if sender else f"@{c['sender_username']}"
+    if c.get("sender_id"):
+        sender = f"{sender}[id:{c['sender_id']}]" if sender else f"id:{c['sender_id']}"
     parts = [
         f"[{c['level']}]",
         fmt_time(c["date"]),
@@ -397,18 +589,28 @@ def fmt_candidate_line(c: dict, max_text: int) -> str:
     return " | ".join(parts)
 
 
-async def do_tick(cfg: dict, db: sqlite3.Connection) -> tuple[bool, list[dict]]:
-    pats = compile_patterns(cfg)
-    limit = int(cfg.get("per_chat_limit", 300))
-    now = int(time.time())
-    new_candidates: list[dict] = []
-    client = make_client(cfg)
+async def _scan_account(
+    cfg: dict,
+    db: sqlite3.Connection,
+    acc: dict,
+    pats: dict,
+    limit: int,
+    now: int,
+    scanned_chats: set[int],
+    new_candidates: list[dict],
+) -> tuple[bool, int, int]:
+    """扫描单个已启用账号的群聊增量消息，并清理该账号已退出的群聊。"""
+    client = make_client(cfg, account=acc)
     await client.connect()
     try:
         if not await client.is_user_authorized():
-            return False, []
+            log(f"account unauthorized id={acc['id']}")
+            meta_set(db, f"acc_err_{acc['id']}", "未登录或会话已失效")
+            return False, 0, 0
+        meta_set(db, f"acc_err_{acc['id']}", "")
         chats_scanned = 0
         msgs_scanned = 0
+        live_ids: set[int] = set()
         async for d in client.iter_dialogs():
             ent = d.entity
             if not d.is_group or getattr(ent, "bot", False) or getattr(ent, "deleted", False):
@@ -416,12 +618,17 @@ async def do_tick(cfg: dict, db: sqlite3.Connection) -> tuple[bool, list[dict]]:
             chat_id = d.id
             title = d.name or str(chat_id)
             username = getattr(ent, "username", None)
+            live_ids.add(chat_id)
+            upsert_account_group(db, acc["id"], chat_id, title, username, now)
             upsert_group(db, chat_id, title, username, now)
+            if chat_id in scanned_chats:
+                continue
             g = db.execute("SELECT enabled FROM groups WHERE chat_id=?", (chat_id,)).fetchone()
             if g is not None and not g[0]:
                 continue
             if not chat_allowed(cfg, chat_id, title):
                 continue
+            scanned_chats.add(chat_id)
             chats_scanned += 1
             latest_id = d.message.id if d.message else 0
             row = db.execute("SELECT last_id FROM chats WHERE chat_id=?", (chat_id,)).fetchone()
@@ -471,12 +678,14 @@ async def do_tick(cfg: dict, db: sqlite3.Connection) -> tuple[bool, list[dict]]:
                 if not hit:
                     continue
                 level, pattern = hit
+                sender_id = int(getattr(m, "sender_id", 0) or 0)
                 sender_name, sender_username = "", ""
                 try:
                     sender = await m.get_sender()
                 except Exception:
                     sender = None
                 if sender is not None:
+                    sender_id = int(getattr(sender, "id", None) or sender_id or 0)
                     sender_name = getattr(sender, "title", None) or " ".join(
                         x for x in [getattr(sender, "first_name", None), getattr(sender, "last_name", None)] if x
                     )
@@ -488,6 +697,7 @@ async def do_tick(cfg: dict, db: sqlite3.Connection) -> tuple[bool, list[dict]]:
                     "chat_title": title,
                     "chat_username": username or "",
                     "msg_id": m.id,
+                    "sender_id": sender_id,
                     "sender_name": sender_name,
                     "sender_username": sender_username,
                     "date": ts,
@@ -497,26 +707,59 @@ async def do_tick(cfg: dict, db: sqlite3.Connection) -> tuple[bool, list[dict]]:
                 }
                 cur = db.execute(
                     """INSERT INTO candidates(level,pattern,chat_id,chat_title,chat_username,msg_id,
-                       sender_name,sender_username,date,text,link,created_at)
-                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                       sender_id,sender_name,sender_username,date,text,link,created_at)
+                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (
                         level, pattern, chat_id, title, username or "", m.id,
-                        sender_name, sender_username, ts, text, c["link"], now,
+                        sender_id, sender_name, sender_username, ts, text, c["link"], now,
                     ),
                 )
                 if cur.rowcount:
                     c["id"] = cur.lastrowid
                     new_candidates.append(c)
-        db.execute("INSERT INTO scans(ts,chats,msgs,candidates) VALUES(?,?,?,?)",
-                   (now, chats_scanned, msgs_scanned, len(new_candidates)))
-        meta_set(db, "last_ok_at", str(now))
-        meta_set(db, "last_scan_msgs", str(msgs_scanned))
-        meta_set(db, "last_scan_chats", str(chats_scanned))
-        db.commit()
-        log(f"tick ok chats={chats_scanned} msgs={msgs_scanned} candidates={len(new_candidates)}")
-        return True, new_candidates
+        removed = prune_account_groups(db, acc["id"], live_ids)
+        if removed:
+            log(f"pruned stale groups count={removed} account={acc['id']}")
+        return True, chats_scanned, msgs_scanned
     finally:
         await client.disconnect()
+
+
+async def do_tick(cfg: dict, db: sqlite3.Connection) -> tuple[bool, list[dict]]:
+    pats = compile_patterns(cfg)
+    limit = int(cfg.get("per_chat_limit", 300))
+    now = int(time.time())
+    new_candidates: list[dict] = []
+    scanned_chats: set[int] = set()
+    any_ok = False
+    chats_scanned = 0
+    msgs_scanned = 0
+    accounts = [a for a in get_accounts(cfg) if a.get("enabled", True)]
+    for idx, acc in enumerate(accounts):
+        if idx > 0:
+            await asyncio.sleep(random.uniform(1.5, 3.5))
+        try:
+            ok, c_cnt, m_cnt = await _scan_account(
+                cfg, db, acc, pats, limit, now, scanned_chats, new_candidates
+            )
+            if ok:
+                any_ok = True
+                chats_scanned += c_cnt
+                msgs_scanned += m_cnt
+        except Exception as e:  # noqa: BLE001
+            err_msg = f"{type(e).__name__}: {e}"
+            log(f"account scan error id={acc['id']} err={err_msg}")
+            meta_set(db, f"acc_err_{acc['id']}", err_msg)
+    if not any_ok:
+        return False, []
+    db.execute("INSERT INTO scans(ts,chats,msgs,candidates) VALUES(?,?,?,?)",
+               (now, chats_scanned, msgs_scanned, len(new_candidates)))
+    meta_set(db, "last_ok_at", str(now))
+    meta_set(db, "last_scan_msgs", str(msgs_scanned))
+    meta_set(db, "last_scan_chats", str(chats_scanned))
+    db.commit()
+    log(f"tick ok chats={chats_scanned} msgs={msgs_scanned} candidates={len(new_candidates)}")
+    return True, new_candidates
 
 
 def cmd_tick(cfg: dict, db: sqlite3.Connection) -> int:
@@ -641,32 +884,73 @@ async def _login(cfg: dict, phone: str | None, qr: bool) -> int:
     return 0
 
 
-def sync_groups(cfg: dict, db: sqlite3.Connection) -> list[dict]:
-    """拉取账号所在全部群聊并写入 groups 表（不改变已有启用状态）。"""
-    async def _sync():
-        client = make_client(cfg)
-        await client.connect()
-        try:
-            if not await client.is_user_authorized():
-                return None
-            now = int(time.time())
-            out = []
-            async for d in client.iter_dialogs():
-                ent = d.entity
-                if not d.is_group or getattr(ent, "bot", False) or getattr(ent, "deleted", False):
+def sync_all_groups(cfg: dict, db: sqlite3.Connection) -> dict:
+    """拉取所有已启用且已登录账号的群聊，写入 groups 并清理已退出/被踢的失效群。"""
+    accounts = [a for a in get_accounts(cfg) if a.get("enabled", True)]
+
+    async def _sync_all():
+        now = int(time.time())
+        by_chat: dict[int, dict] = {}
+        account_results: list[dict] = []
+        any_ok = False
+        total_removed = 0
+        for acc in accounts:
+            client = make_client(cfg, account=acc)
+            await client.connect()
+            try:
+                if not await client.is_user_authorized():
+                    account_results.append({
+                        "id": acc["id"],
+                        "authorized": False,
+                        "synced": 0,
+                        "user": acc.get("user", ""),
+                    })
                     continue
-                upsert_group(db, d.id, d.name or str(d.id), getattr(ent, "username", None), now)
-                out.append({"chat_id": d.id, "title": d.name or str(d.id), "username": getattr(ent, "username", None) or ""})
-            db.commit()
-            return out
-        finally:
-            await client.disconnect()
+                any_ok = True
+                me = await client.get_me()
+                uname = f"@{me.username}" if getattr(me, "username", None) else ""
+                user_str = " ".join(x for x in [getattr(me, "first_name", "") or "", uname] if x).strip() or f"id={me.id}"
+                live_ids: set[int] = set()
+                cnt = 0
+                async for d in client.iter_dialogs():
+                    ent = d.entity
+                    if not d.is_group or getattr(ent, "bot", False) or getattr(ent, "deleted", False):
+                        continue
+                    title = d.name or str(d.id)
+                    username = getattr(ent, "username", None)
+                    live_ids.add(d.id)
+                    upsert_account_group(db, acc["id"], d.id, title, username, now)
+                    upsert_group(db, d.id, title, username, now)
+                    by_chat[d.id] = {"chat_id": d.id, "title": title, "username": username or ""}
+                    cnt += 1
+                total_removed += prune_account_groups(db, acc["id"], live_ids)
+                account_results.append({
+                    "id": acc["id"],
+                    "authorized": True,
+                    "synced": cnt,
+                    "user": user_str,
+                })
+            finally:
+                await client.disconnect()
+        if not any_ok:
+            return None
+        db.commit()
+        return {
+            "groups": list(by_chat.values()),
+            "accounts": account_results,
+            "removed": total_removed,
+        }
 
     with telegram_lock(timeout=30):
-        res = asyncio.run(_sync())
+        res = asyncio.run(_sync_all())
     if res is None:
         raise PermissionError("Telegram 未登录，无法同步群聊")
     return res
+
+
+def sync_groups(cfg: dict, db: sqlite3.Connection) -> list[dict]:
+    """拉取账号所在全部群聊并写入 groups 表（保留已有启用状态，清理失效群）。"""
+    return sync_all_groups(cfg, db)["groups"]
 
 
 def cmd_status(cfg: dict) -> int:

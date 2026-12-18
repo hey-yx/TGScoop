@@ -656,6 +656,8 @@ def format_alert(candidates: list[dict], max_text: int = 400) -> str:
         sender = c.get("sender_name") or ""
         if c.get("sender_username"):
             sender = f"{sender}(@{c['sender_username']})" if sender else f"@{c['sender_username']}"
+        if c.get("sender_id"):
+            sender = f"{sender} ID:{c['sender_id']}" if sender else f"ID:{c['sender_id']}"
         meta = [f"{i}. [{lvl}]", watch.fmt_time(int(c.get("date") or time.time())), str(c.get("chat_title") or "")]
         if sender:
             meta.append(sender)
@@ -664,6 +666,10 @@ def format_alert(candidates: list[dict], max_text: int = 400) -> str:
         lines.append(watch.one_line(str(c.get("text") or ""))[:max_text])
         if c.get("link"):
             lines.append(str(c["link"]))
+        if c.get("sender_username"):
+            lines.append(f"私聊: https://t.me/{c['sender_username']}")
+        elif c.get("sender_id"):
+            lines.append(f"私聊: tg://user?id={c['sender_id']}")
     return "\n".join(lines)
 
 

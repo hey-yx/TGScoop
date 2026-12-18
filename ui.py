@@ -6,11 +6,13 @@ import asyncio
 import json
 import os
 import plistlib
+import random
 import re
 import subprocess
 import sys
 import threading
 import time
+import uuid
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -34,8 +36,15 @@ SCHED_STATE: dict[str, float] = {"next_scan": 0.0, "next_digest": 0.0}
 SCHED_WAKE = threading.Event()
 SCHED_STOP = threading.Event()
 
-AUTH = {"ts": 0.0, "ok": False, "user": ""}
+AUTH = {"ts": 0.0, "ok": False, "user": "", "accounts": []}
 AUTH_LOCK = threading.Lock()
+
+
+def _ensure_accounts_list(cfg: dict) -> list[dict]:
+    """确保 cfg['accounts'] 显式存在，保留原有单账号为 default。"""
+    accounts = watch.get_accounts(cfg)
+    cfg["accounts"] = accounts
+    return accounts
 
 
 def load_cfg() -> dict:
@@ -97,36 +106,106 @@ def fmt_user(me) -> str:
 def check_auth(force: bool = False) -> dict:
     snap = qrman.snapshot()
     if snap["state"] in ("starting", "waiting"):
-        return {"ok": False, "user": "", "error": ""}
+        with AUTH_LOCK:
+            if AUTH["accounts"]:
+                return {"ok": AUTH["ok"], "user": AUTH["user"], "accounts": AUTH["accounts"], "error": ""}
+        return {"ok": False, "user": "", "accounts": [], "error": ""}
     with AUTH_LOCK:
         if not force and time.time() - AUTH["ts"] < 60:
-            return {"ok": AUTH["ok"], "user": AUTH["user"], "error": ""}
-    ok, user, err = False, "", ""
+            return {"ok": AUTH["ok"], "user": AUTH["user"], "accounts": AUTH["accounts"], "error": ""}
+    cfg = load_cfg()
+    accounts = watch.get_accounts(cfg)
+    db = watch.open_db(cfg)
+    try:
+        counts = dict(db.execute("SELECT account_id, COUNT(*) FROM account_groups GROUP BY account_id").fetchall())
+        errs = {acc["id"]: watch.meta_get(db, f"acc_err_{acc['id']}", "") for acc in accounts}
+    finally:
+        db.close()
+
+    results: list[dict] = []
+    err = ""
     try:
         async def run():
-            client = watch.make_client(load_cfg())
-            await client.connect()
-            try:
-                authed = await client.is_user_authorized()
-                me = await client.get_me() if authed else None
-                return authed, me
-            finally:
-                await client.disconnect()
+            out = []
+            for acc in accounts:
+                authed = False
+                user_str = acc.get("user", "")
+                acc_err = errs.get(acc["id"], "")
+                client = None
+                try:
+                    client = watch.make_client(cfg, account=acc)
+                    await client.connect()
+                    authed = await client.is_user_authorized()
+                    me = await client.get_me() if authed else None
+                    user_str = fmt_user(me) if me else ""
+                    if authed:
+                        acc_err = ""
+                except Exception as e:  # noqa: BLE001
+                    acc_err = f"{type(e).__name__}: {e}"
+                finally:
+                    if client is not None:
+                        try:
+                            await client.disconnect()
+                        except Exception:  # noqa: BLE001
+                            pass
+                out.append({
+                    "id": acc["id"],
+                    "label": acc.get("label", ""),
+                    "session": acc["session"],
+                    "enabled": bool(acc.get("enabled", True)),
+                    "authorized": bool(authed),
+                    "user": user_str if authed else "",
+                    "proxy": acc.get("proxy", ""),
+                    "device_model": acc.get("device_model") or cfg.get("device_model", "TGScoop"),
+                    "system_version": acc.get("system_version") or cfg.get("system_version", "macOS"),
+                    "app_version": acc.get("app_version") or cfg.get("app_version", "1.0.0"),
+                    "api_id": acc.get("api_id") or 0,
+                    "has_api_hash": bool(acc.get("api_hash")),
+                    "last_error": acc_err,
+                    "groups_count": int(counts.get(acc["id"], 0)),
+                })
+            return out
 
-        with watch.telegram_lock(timeout=3):
-            ok, me = asyncio.run(run())
-        user = fmt_user(me) if me else ""
+        with watch.telegram_lock(timeout=5):
+            results = asyncio.run(run())
     except TimeoutError as e:
         with AUTH_LOCK:
             if AUTH["ts"]:
-                return {"ok": AUTH["ok"], "user": AUTH["user"], "error": ""}
+                return {"ok": AUTH["ok"], "user": AUTH["user"], "accounts": AUTH["accounts"], "error": ""}
         err = str(e)
-        return {"ok": False, "user": "", "error": err}
+        return {"ok": False, "user": "", "accounts": [], "error": err}
     except Exception as e:  # noqa: BLE001
         err = f"{type(e).__name__}: {e}"
+        results = [{
+            "id": acc["id"],
+            "label": acc.get("label", ""),
+            "session": acc["session"],
+            "enabled": bool(acc.get("enabled", True)),
+            "authorized": False,
+            "user": acc.get("user", ""),
+            "proxy": acc.get("proxy", ""),
+            "device_model": acc.get("device_model") or cfg.get("device_model", "TGScoop"),
+            "system_version": acc.get("system_version") or cfg.get("system_version", "macOS"),
+            "app_version": acc.get("app_version") or cfg.get("app_version", "1.0.0"),
+            "api_id": acc.get("api_id") or 0,
+            "has_api_hash": bool(acc.get("api_hash")),
+            "last_error": errs.get(acc["id"], ""),
+            "groups_count": int(counts.get(acc["id"], 0)),
+        } for acc in accounts]
+
+    active_authed = [a for a in results if a["enabled"] and a["authorized"]]
+    any_authed = active_authed or [a for a in results if a["authorized"]]
+    ok = len(active_authed) > 0
+    if len(any_authed) == 1:
+        user_summary = any_authed[0]["user"]
+    elif len(any_authed) > 1:
+        user_summary = f"{any_authed[0]['user']} 等 {len(any_authed)} 个账号"
+    else:
+        user_summary = ""
+
     with AUTH_LOCK:
-        AUTH.update(ts=time.time(), ok=ok, user=user)
-    return {"ok": ok, "user": user, "error": err}
+        AUTH.update(ts=time.time(), ok=ok, user=user_summary, accounts=results)
+    return {"ok": ok, "user": user_summary, "accounts": results, "error": err}
 
 
 def invalidate_auth() -> None:
@@ -141,13 +220,23 @@ class QRManager:
         self.seq = 0
         self.error = ""
         self.user = ""
+        self.account_id = ""
+        self.session_path = ""
+        self.account_cfg: dict = {}
+        self.is_new = False
         self.thread: threading.Thread | None = None
         self._pw_event: threading.Event | None = None
         self._pw_value: str = ""
 
     def snapshot(self) -> dict:
         with self._lock:
-            return {"state": self.state, "seq": self.seq, "error": self.error, "user": self.user}
+            return {
+                "state": self.state,
+                "seq": self.seq,
+                "error": self.error,
+                "user": self.user,
+                "account_id": self.account_id,
+            }
 
     def _set(self, **kw) -> None:
         with self._lock:
@@ -162,25 +251,88 @@ class QRManager:
             self._pw_event.set()
             return {"ok": True}
 
-    def start(self) -> dict:
+    def start(self, account_id: str = "", new_account: bool = False) -> dict:
         with self._lock:
             alive = self.thread is not None and self.thread.is_alive()
             if alive and self.state in ("starting", "waiting", "password_required"):
-                return {"state": self.state, "seq": self.seq, "error": self.error, "user": self.user}
+                return {
+                    "state": self.state, "seq": self.seq, "error": self.error,
+                    "user": self.user, "account_id": self.account_id,
+                }
+            cfg = load_cfg()
+            accounts = watch.get_accounts(cfg)
+            target_id = account_id.strip()
+            target_sess = ""
+            is_new = bool(new_account)
+            if not is_new and target_id:
+                for acc in accounts:
+                    if acc["id"] == target_id:
+                        target_sess = acc["session"]
+                        self.account_cfg = dict(acc)
+                        break
+            if not target_sess and not is_new and accounts and not target_id:
+                # 兼容旧调用：默认登录第一个账号
+                target_id = accounts[0]["id"]
+                target_sess = accounts[0]["session"]
+                self.account_cfg = dict(accounts[0])
+            if is_new or not target_sess:
+                is_new = True
+                target_id = f"acc_{uuid.uuid4().hex[:8]}"
+                target_sess = f"session/tgscoop_{target_id}"
+                dm, sv, av = watch.pick_fingerprint(accounts)
+                self.account_cfg = {
+                    "id": target_id,
+                    "session": target_sess,
+                    "label": "",
+                    "enabled": True,
+                    "user": "",
+                    "proxy": "",
+                    "device_model": dm,
+                    "system_version": sv,
+                    "app_version": av,
+                }
+
             self.state = "starting"
             self.error = ""
             self.user = ""
+            self.account_id = target_id
+            self.session_path = target_sess
+            self.is_new = is_new
             self._pw_event = None
             self._pw_value = ""
             self.thread = threading.Thread(target=self._thread_main, daemon=True)
             self.thread.start()
-            return {"state": self.state, "seq": self.seq, "error": self.error, "user": self.user}
+            return {
+                "state": self.state, "seq": self.seq, "error": self.error,
+                "user": self.user, "account_id": self.account_id,
+            }
 
     def _thread_main(self) -> None:
         try:
             asyncio.run(self._run())
         except Exception as e:  # noqa: BLE001
             self._set(state="error", error=f"{type(e).__name__}: {e}")
+
+    def _persist_account(self, user: str) -> None:
+        cfg = load_cfg()
+        accounts = _ensure_accounts_list(cfg)
+        found = False
+        for acc in accounts:
+            if acc["id"] == self.account_id:
+                acc["user"] = user
+                acc["enabled"] = True
+                found = True
+                break
+        if not found:
+            new_item = dict(self.account_cfg) if self.account_cfg else {}
+            new_item.update({
+                "id": self.account_id,
+                "session": self.session_path,
+                "enabled": True,
+                "user": user,
+            })
+            accounts.append(new_item)
+        save_cfg(cfg)
 
     async def _run(self) -> None:
         from telethon.errors import SessionPasswordNeededError
@@ -189,7 +341,7 @@ class QRManager:
         lockfile.parent.mkdir(parents=True, exist_ok=True)
         lockfile.write_text(str(os.getpid()), encoding="utf-8")
         cfg = load_cfg()
-        client = watch.make_client(cfg)
+        client = watch.make_client(cfg, self.session_path, account=self.account_cfg)
         lock = watch.telegram_lock()
         lock.__enter__()
         try:
@@ -197,9 +349,9 @@ class QRManager:
             if await client.is_user_authorized():
                 me = await client.get_me()
                 user = fmt_user(me)
+                self._persist_account(user)
+                invalidate_auth()
                 self._set(state="authorized", user=user, seq=self.seq + 1)
-                with AUTH_LOCK:
-                    AUTH.update(ts=time.time(), ok=True, user=user)
                 return
             q = await client.qr_login()
             deadline = time.monotonic() + 300
@@ -234,9 +386,9 @@ class QRManager:
                         return
                     me = await client.sign_in(password=self._pw_value)
                 user = fmt_user(me)
+                self._persist_account(user)
+                invalidate_auth()
                 self._set(state="authorized", user=user, seq=self.seq + 1, error="")
-                with AUTH_LOCK:
-                    AUTH.update(ts=time.time(), ok=True, user=user)
                 return
             self._set(state="timeout", error="二维码等待超时，请重新获取", seq=self.seq + 1)
         except Exception as e:  # noqa: BLE001
@@ -289,11 +441,17 @@ def next_digest_ts(hhmm: str, now: float | None = None) -> float:
     return target.timestamp()
 
 
+def _jittered_interval_sec(minutes: float) -> float:
+    """在基础间隔 ±18% 内添加随机抖动，避免固定整点心跳。"""
+    base = max(30.0, float(minutes) * 60.0)
+    return max(30.0, base * random.uniform(0.82, 1.18))
+
+
 def reset_scheduler_times(cfg: dict | None = None) -> None:
     sched = get_schedule(cfg or load_cfg())
     now = time.time()
     with SCHED_LOCK:
-        SCHED_STATE["next_scan"] = now + sched["scan_interval_minutes"] * 60
+        SCHED_STATE["next_scan"] = now + _jittered_interval_sec(sched["scan_interval_minutes"])
         SCHED_STATE["next_digest"] = next_digest_ts(sched["digest_time"], now)
     SCHED_WAKE.set()
 
@@ -433,12 +591,12 @@ def scheduler_loop(stop_event: threading.Event) -> None:
         due_digest = False
         with SCHED_LOCK:
             if not SCHED_STATE.get("next_scan"):
-                SCHED_STATE["next_scan"] = now + sched["scan_interval_minutes"] * 60
+                SCHED_STATE["next_scan"] = now + _jittered_interval_sec(sched["scan_interval_minutes"])
             if not SCHED_STATE.get("next_digest"):
                 SCHED_STATE["next_digest"] = next_digest_ts(sched["digest_time"], now)
             if now >= SCHED_STATE["next_scan"]:
                 due_scan = True
-                SCHED_STATE["next_scan"] = now + sched["scan_interval_minutes"] * 60
+                SCHED_STATE["next_scan"] = now + _jittered_interval_sec(sched["scan_interval_minutes"])
             if now >= SCHED_STATE["next_digest"]:
                 due_digest = True
                 SCHED_STATE["next_digest"] = next_digest_ts(sched["digest_time"], now + 1)
@@ -671,25 +829,131 @@ def api_save_telegram_config(body: dict) -> tuple[int, dict]:
     }
 
 
-def api_telegram_logout() -> tuple[int, dict]:
+def api_telegram_logout(body: dict | None = None) -> tuple[int, dict]:
     cfg = load_cfg()
+    account_id = str((body or {}).get("account_id") or "").strip()
+    accounts = watch.get_accounts(cfg)
+    targets = [a for a in accounts if a["id"] == account_id] if account_id else accounts[:1]
+    if not targets:
+        return 404, {"ok": False, "error": "账号不存在"}
     try:
         async def run():
-            client = watch.make_client(cfg)
-            await client.connect()
-            try:
-                if await client.is_user_authorized():
-                    await client.log_out()
-            finally:
-                await client.disconnect()
+            for acc in targets:
+                client = watch.make_client(cfg, account=acc)
+                await client.connect()
+                try:
+                    if await client.is_user_authorized():
+                        await client.log_out()
+                finally:
+                    await client.disconnect()
 
         with watch.telegram_lock(timeout=10):
             asyncio.run(run())
     except Exception as e:  # noqa: BLE001
         return 500, {"ok": False, "error": f"退出登录失败：{type(e).__name__}: {e}"}
     invalidate_auth()
-    qrman._set(state="idle", user="", error="")
+    qrman._set(state="idle", user="", error="", account_id="")
     return 200, {"ok": True}
+
+
+def api_accounts_toggle(body: dict) -> tuple[int, dict]:
+    account_id = str(body.get("account_id") or "").strip()
+    if not account_id:
+        return 400, {"ok": False, "error": "缺少 account_id"}
+    cfg = load_cfg()
+    accounts = _ensure_accounts_list(cfg)
+    found = False
+    for acc in accounts:
+        if acc["id"] == account_id:
+            acc["enabled"] = bool(body.get("enabled"))
+            found = True
+            break
+    if not found:
+        return 404, {"ok": False, "error": "账号不存在"}
+    save_cfg(cfg)
+    invalidate_auth()
+    return 200, {"ok": True, "accounts": accounts}
+
+
+def api_accounts_config(body: dict) -> tuple[int, dict]:
+    account_id = str(body.get("account_id") or "").strip()
+    if not account_id:
+        return 400, {"ok": False, "error": "缺少 account_id"}
+    proxy = str(body.get("proxy") or "").strip()
+    if proxy:
+        try:
+            watch.parse_proxy(proxy)
+        except ValueError as e:
+            return 400, {"ok": False, "error": str(e)}
+    dm = str(body.get("device_model") or "").strip()
+    if dm.lower() == "desktop":
+        return 400, {"ok": False, "error": "禁止将 device_model 设为 Desktop"}
+    raw_api_id = str(body.get("api_id") or "").strip()
+    raw_api_hash = str(body.get("api_hash") or "").strip()
+    api_id_val = 0
+    if raw_api_id:
+        try:
+            api_id_val = int(raw_api_id)
+            if api_id_val <= 0:
+                raise ValueError
+        except ValueError:
+            return 400, {"ok": False, "error": "API ID 必须是正整数"}
+    cfg = load_cfg()
+    accounts = _ensure_accounts_list(cfg)
+    found = None
+    for acc in accounts:
+        if acc["id"] == account_id:
+            acc["label"] = str(body.get("label") or "").strip()
+            acc["proxy"] = proxy
+            acc["device_model"] = dm
+            acc["system_version"] = str(body.get("system_version") or "").strip()
+            acc["app_version"] = str(body.get("app_version") or "").strip()
+            acc["api_id"] = api_id_val
+            if not api_id_val:
+                acc["api_hash"] = ""
+            elif raw_api_hash:
+                acc["api_hash"] = raw_api_hash
+            found = {
+                **acc,
+                "has_api_hash": bool(acc.get("api_hash")),
+                "api_hash": "",
+            }
+            break
+    if found is None:
+        return 404, {"ok": False, "error": "账号不存在"}
+    save_cfg(cfg)
+    invalidate_auth()
+    return 200, {"ok": True, "account": found}
+
+
+def api_accounts_delete(body: dict) -> tuple[int, dict]:
+    account_id = str(body.get("account_id") or "").strip()
+    if not account_id:
+        return 400, {"ok": False, "error": "缺少 account_id"}
+    cfg = load_cfg()
+    accounts = _ensure_accounts_list(cfg)
+    target = next((a for a in accounts if a["id"] == account_id), None)
+    if target is None:
+        return 404, {"ok": False, "error": "账号不存在"}
+    cfg["accounts"] = [a for a in accounts if a["id"] != account_id]
+    save_cfg(cfg)
+    db = watch.open_db(cfg)
+    try:
+        removed_groups = watch.remove_account_groups(db, account_id)
+        db.commit()
+    finally:
+        db.close()
+    # 清理独立 session 文件（不动默认 session/tgscoop 主路径配置）
+    if target["session"] != cfg.get("session"):
+        for suffix in ("", ".session", ".session-journal"):
+            p = ROOT / (target["session"] + suffix)
+            if p.exists():
+                try:
+                    p.unlink()
+                except OSError:
+                    pass
+    invalidate_auth()
+    return 200, {"ok": True, "removed_groups": removed_groups}
 
 
 def api_state() -> dict:
@@ -704,8 +968,9 @@ def api_state() -> dict:
     try:
         last_ok = watch.meta_get(db, "last_ok_at", "")
         last_msgs = watch.meta_get(db, "last_scan_msgs", "")
-        groups_total = db.execute("SELECT COUNT(*) FROM groups").fetchone()[0]
-        groups_enabled = db.execute("SELECT COUNT(*) FROM groups WHERE enabled=1").fetchone()[0]
+        groups_total = db.execute("SELECT COUNT(*) FROM groups WHERE COALESCE(stale, 0)=0").fetchone()[0]
+        groups_enabled = db.execute("SELECT COUNT(*) FROM groups WHERE enabled=1 AND COALESCE(stale, 0)=0").fetchone()[0]
+        groups_stale = db.execute("SELECT COUNT(*) FROM groups WHERE COALESCE(stale, 0)=1").fetchone()[0]
         last_cand = db.execute("SELECT MAX(date) FROM candidates").fetchone()[0]
         meta = {k: watch.meta_get(db, k, "") for k in meta_keys}
     finally:
@@ -719,6 +984,7 @@ def api_state() -> dict:
             "last_msgs": int(last_msgs) if last_msgs else 0,
             "groups_total": groups_total,
             "groups_enabled": groups_enabled,
+            "groups_stale": groups_stale,
             "last_candidate": last_cand or 0,
             "login_locked": (ROOT / "data" / "login.lock").exists(),
             "auto_scan_at": int(meta["last_auto_scan_at"] or 0),
@@ -744,15 +1010,36 @@ def api_state() -> dict:
 
 
 def api_groups(q: str = "") -> list[dict]:
-    db = watch.open_db(load_cfg())
+    cfg = load_cfg()
+    accounts = watch.get_accounts(cfg)
+    with AUTH_LOCK:
+        auth_map = {a["id"]: a.get("user", "") for a in AUTH.get("accounts", [])}
+    acc_labels = {
+        a["id"]: (a.get("label") or auth_map.get(a["id"]) or a.get("user") or a["id"]).split(" (id=")[0]
+        for a in accounts
+    }
+    show_acc_tags = len(accounts) > 1
+    db = watch.open_db(cfg)
     try:
         rows = db.execute(
-            "SELECT chat_id,title,username,enabled,updated_at FROM groups ORDER BY enabled DESC, lower(title)"
+            """SELECT chat_id,title,username,enabled,COALESCE(stale,0),updated_at
+               FROM groups ORDER BY enabled DESC, COALESCE(stale,0) DESC, lower(title)"""
         ).fetchall()
+        ag_rows = db.execute("SELECT chat_id, account_id FROM account_groups").fetchall() if show_acc_tags else []
     finally:
         db.close()
+    by_chat_acc: dict[int, list[str]] = {}
+    for cid, aid in ag_rows:
+        by_chat_acc.setdefault(cid, []).append(acc_labels.get(aid, aid))
     out = [
-        {"chat_id": r[0], "title": r[1] or str(r[0]), "username": r[2] or "", "enabled": bool(r[3])}
+        {
+            "chat_id": r[0],
+            "title": r[1] or str(r[0]),
+            "username": r[2] or "",
+            "enabled": bool(r[3]),
+            "stale": bool(r[4]),
+            "accounts": by_chat_acc.get(r[0], []),
+        }
         for r in rows
     ]
     if q:
@@ -764,6 +1051,10 @@ def api_groups(q: str = "") -> list[dict]:
 def api_toggle_group(chat_id: int, enabled: bool) -> dict:
     db = watch.open_db(load_cfg())
     try:
+        if enabled:
+            row = db.execute("SELECT COALESCE(stale,0) FROM groups WHERE chat_id=?", (chat_id,)).fetchone()
+            if row and row[0]:
+                return {"ok": False, "error": "该群已失效（已退出或被移出），无法启用监听"}
         cur = db.execute(
             "UPDATE groups SET enabled=?, updated_at=? WHERE chat_id=?",
             (1 if enabled else 0, int(time.time()), chat_id),
@@ -788,12 +1079,34 @@ def api_groups_batch_toggle(body: dict) -> tuple[int, dict]:
     db = watch.open_db(load_cfg())
     try:
         placeholders = ",".join("?" for _ in chat_ids)
+        extra = " AND COALESCE(stale,0)=0" if enabled else ""
         cur = db.execute(
-            f"UPDATE groups SET enabled=?, updated_at=? WHERE chat_id IN ({placeholders})",
+            f"UPDATE groups SET enabled=?, updated_at=? WHERE chat_id IN ({placeholders}){extra}",
             [1 if enabled else 0, int(time.time()), *chat_ids],
         )
         db.commit()
         return 200, {"ok": True, "updated": cur.rowcount, "enabled": enabled}
+    finally:
+        db.close()
+
+
+def api_groups_delete(body: dict) -> tuple[int, dict]:
+    db = watch.open_db(load_cfg())
+    try:
+        if body.get("stale_only"):
+            rows = db.execute("SELECT chat_id FROM groups WHERE COALESCE(stale,0)=1").fetchall()
+            chat_ids = [r[0] for r in rows]
+        else:
+            raw_ids = body.get("chat_ids")
+            if not isinstance(raw_ids, list):
+                raw_ids = [body.get("chat_id")] if body.get("chat_id") is not None else []
+            try:
+                chat_ids = list({int(x) for x in raw_ids})
+            except (TypeError, ValueError):
+                return 400, {"ok": False, "error": "chat_id 参数无效"}
+        deleted = watch.delete_groups(db, chat_ids)
+        db.commit()
+        return 200, {"ok": True, "deleted": deleted}
     finally:
         db.close()
 
@@ -804,10 +1117,20 @@ def api_sync_groups() -> tuple[int, dict]:
     cfg = load_cfg()
     db = watch.open_db(cfg)
     try:
-        groups = watch.sync_groups(cfg, db)
-        total = db.execute("SELECT COUNT(*) FROM groups").fetchone()[0]
-        enabled = db.execute("SELECT COUNT(*) FROM groups WHERE enabled=1").fetchone()[0]
-        return 200, {"ok": True, "synced": len(groups), "total": total, "enabled": enabled}
+        res = watch.sync_all_groups(cfg, db)
+        total = db.execute("SELECT COUNT(*) FROM groups WHERE COALESCE(stale,0)=0").fetchone()[0]
+        enabled = db.execute("SELECT COUNT(*) FROM groups WHERE enabled=1 AND COALESCE(stale,0)=0").fetchone()[0]
+        stale_total = db.execute("SELECT COUNT(*) FROM groups WHERE COALESCE(stale,0)=1").fetchone()[0]
+        invalidate_auth()
+        return 200, {
+            "ok": True,
+            "synced": len(res["groups"]),
+            "stale_marked": res["removed"],
+            "stale_total": stale_total,
+            "accounts": res["accounts"],
+            "total": total,
+            "enabled": enabled,
+        }
     except PermissionError as e:
         invalidate_auth()
         return 401, {"ok": False, "error": str(e), "need_login": True}
@@ -860,7 +1183,7 @@ def api_hits(limit: int = 50) -> list[dict]:
     db = watch.open_db(load_cfg())
     try:
         rows = db.execute(
-            "SELECT id,level,pattern,date,chat_title,chat_username,sender_name,sender_username,text,link "
+            "SELECT id,level,pattern,date,chat_title,chat_username,COALESCE(sender_id,0),sender_name,sender_username,text,link "
             "FROM candidates ORDER BY id DESC LIMIT ?",
             (limit,),
         ).fetchall()
@@ -869,7 +1192,7 @@ def api_hits(limit: int = 50) -> list[dict]:
     return [
         {
             "id": r[0], "level": r[1], "pattern": r[2] or "", "date": r[3], "chat_title": r[4], "chat_username": r[5] or "",
-            "sender_name": r[6] or "", "sender_username": r[7] or "", "text": r[8] or "", "link": r[9] or "",
+            "sender_id": r[6] or 0, "sender_name": r[7] or "", "sender_username": r[8] or "", "text": r[9] or "", "link": r[10] or "",
         }
         for r in rows
     ]
@@ -1351,7 +1674,10 @@ class Handler(BaseHTTPRequestHandler):
         body = self._body()
         try:
             if path == "/api/login/qr/start":
-                self._json(200, qrman.start())
+                self._json(200, qrman.start(
+                    account_id=str(body.get("account_id") or ""),
+                    new_account=bool(body.get("new")),
+                ))
             elif path == "/api/login/password":
                 res = qrman.submit_password(str(body.get("password") or ""))
                 self._json(200 if res.get("ok") else 400, res)
@@ -1359,7 +1685,16 @@ class Handler(BaseHTTPRequestHandler):
                 status, res = api_save_telegram_config(body)
                 self._json(status, res)
             elif path == "/api/telegram/logout":
-                status, res = api_telegram_logout()
+                status, res = api_telegram_logout(body)
+                self._json(status, res)
+            elif path == "/api/accounts/toggle":
+                status, res = api_accounts_toggle(body)
+                self._json(status, res)
+            elif path == "/api/accounts/config":
+                status, res = api_accounts_config(body)
+                self._json(status, res)
+            elif path == "/api/accounts/delete":
+                status, res = api_accounts_delete(body)
                 self._json(status, res)
             elif path == "/api/groups/sync":
                 status, res = api_sync_groups()
@@ -1374,6 +1709,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200 if res.get("ok") else 404, res)
             elif path == "/api/groups/batch-toggle":
                 status, res = api_groups_batch_toggle(body)
+                self._json(status, res)
+            elif path == "/api/groups/delete":
+                status, res = api_groups_delete(body)
                 self._json(status, res)
             elif path == "/api/hits/delete":
                 status, res = api_hits_delete(body)
