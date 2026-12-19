@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""TGScoop：Telegram 群聊意向监听。
+"""tg-24h-watch：Telegram 群聊意向监听。
 
 子命令：
   login --phone +86...   手机号登录（交互输入验证码/两步密码）
@@ -216,7 +216,7 @@ def get_accounts(cfg: dict) -> list[dict]:
 
 
 FINGERPRINT_PRESETS = [
-    ("TGScoop Mac", "macOS 14.6", "1.0.2"),
+    ("tg-24h-watch Mac", "macOS 14.6", "1.0.2"),
     ("iPhone 15 Pro", "iOS 17.6", "10.14.1"),
     ("Pixel 8 Pro", "Android 14", "10.14.5"),
     ("iPad Air M2", "iPadOS 17.6", "10.14.1"),
@@ -344,7 +344,7 @@ def make_client(cfg: dict, session_path: str | None = None, account: dict | None
         api_id,
         api_hash,
         proxy=proxy,
-        device_model=acc.get("device_model") or cfg.get("device_model", "TGScoop"),
+        device_model=acc.get("device_model") or cfg.get("device_model", "tg-24h-watch"),
         system_version=acc.get("system_version") or cfg.get("system_version", "macOS"),
         app_version=acc.get("app_version") or cfg.get("app_version", "1.0.0"),
         lang_code=acc.get("lang_code") or cfg.get("lang_code", "zh"),

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>TGScoop · 群消息监听</title>
+<title>tg-24h-watch · 群消息监听</title>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23171717'/%3E%3Ctext x='16' y='21' text-anchor='middle' font-family='system-ui,sans-serif' font-size='14' font-weight='700' fill='%23ffffff'%3ETG%3C/text%3E%3C/svg%3E">
 <style>
   :root {
@@ -1115,7 +1115,7 @@
   <aside class="sidebar" id="sidebar" aria-label="主导航">
     <div class="brand">
       <div class="brand-mark">TG</div>
-      <div class="brand-name">TGScoop</div>
+      <div class="brand-name">tg-24h-watch</div>
     </div>
 
     <nav class="nav-list" id="navList">
@@ -1173,7 +1173,7 @@
     <div class="mobile-bar">
       <button class="btn btn-sm" id="menuBtn" aria-label="打开导航">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
-        <span>TGScoop</span>
+        <span>tg-24h-watch</span>
       </button>
     </div>
 
@@ -2407,7 +2407,7 @@ function renderAccountView(actions, mount) {
                 <div style="font-size:12px;color:var(--zen-fg-muted);display:flex;gap:10px;flex-wrap:wrap;font-variant-numeric:tabular-nums">
                   <span>群聊: ${acc.groups_count ?? 0} 个</span>
                   <span>出口: <code>${esc(proxyLabel)}</code></span>
-                  <span>指纹: <code>${esc(acc.device_model || "TGScoop")} · ${esc(acc.system_version || "macOS")}</code></span>
+                  <span>指纹: <code>${esc(acc.device_model || "tg-24h-watch")} · ${esc(acc.system_version || "macOS")}</code></span>
                 </div>
                 ${acc.last_error ? `<div style="font-size:12px;color:var(--zen-error)">最近异常（已隔离）: ${esc(acc.last_error)}</div>` : ""}
               </div>
@@ -2544,7 +2544,7 @@ function renderAccountView(actions, mount) {
             </div>
             <div class="field">
               <label class="field-label" for="tgDeviceModel">设备标识 (device_model)</label>
-              <input class="input" id="tgDeviceModel" value="${esc(tg.device_model || "TGScoop")}">
+              <input class="input" id="tgDeviceModel" value="${esc(tg.device_model || "tg-24h-watch")}">
               <span class="field-hint">在 Telegram「已登录设备」中显示的名称，禁止填 Desktop。</span>
             </div>
             <div class="field">
@@ -2652,7 +2652,7 @@ function renderAccountView(actions, mount) {
 
   $$(".acc-logout", mount).forEach((btn) => {
     btn.onclick = async () => {
-      const ok = await confirmModal("退出监听会话", "仅退出 TGScoop 本身建立的这条会话，不会影响你手机或电脑上的桌面客户端。", "确认退出");
+      const ok = await confirmModal("退出监听会话", "仅退出 tg-24h-watch 本身建立的这条会话，不会影响你手机或电脑上的桌面客户端。", "确认退出");
       if (!ok) return;
       try {
         await api("/api/telegram/logout", { method: "POST", body: JSON.stringify({ account_id: btn.dataset.id }) });

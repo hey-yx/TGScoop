@@ -1,8 +1,8 @@
-# TGScoop
+# tg-24h-watch
 
-TGScoop 是一个本地运行的 Telegram 群聊意向监听工具：增量扫描指定群聊消息，按关键词与方向规则筛出目标意向后写入本地队列，支持即时推送到多种通知渠道，并按设定时间发送每日汇总。
+tg-24h-watch 是一个本地运行的 Telegram 群聊意向监听工具：增量扫描指定群聊消息，按关键词与方向规则筛出目标意向后写入本地队列，支持即时推送到多种通知渠道，并按设定时间发送每日汇总。
 
-![TGScoop 界面预览](docs/preview.png)
+![tg-24h-watch 界面预览](docs/preview.png)
 
 ## 核心功能
 
@@ -18,7 +18,7 @@ TGScoop 是一个本地运行的 Telegram 群聊意向监听工具：增量扫�
 克隆仓库后，直接把下面这段提示词发给你的 AI 助手（Antigravity / Claude Code / Cursor 等）即可自动完成部署与配置：
 
 ```text
-请帮我部署并配置当前目录的 TGScoop 项目，按以下流程执行：
+请帮我部署并配置当前目录的 tg-24h-watch 项目，按以下流程执行：
 
 1. 检查环境并安装依赖：确认 python3 可用，如无 .venv 则创建虚拟环境并安装依赖（.venv/bin/pip install telethon "python-socks[asyncio]"）。
 2. 询问我的监听需求（用简洁的选择题或短问句一次问完）：

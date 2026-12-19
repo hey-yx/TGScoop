@@ -96,7 +96,7 @@ CHANNEL_TYPES: dict[str, dict] = {
         "fields": [
             {"key": "device_key", "label": "Device Key", "kind": "password", "required": True, "placeholder": "Bark App 首页的推送 Key", "hint": ""},
             {"key": "server_url", "label": "服务器地址（可选）", "kind": "text", "required": False, "placeholder": "默认 https://api.day.app", "hint": "自建 Bark 服务端时填写。"},
-            {"key": "group", "label": "推送分组（可选）", "kind": "text", "required": False, "placeholder": "tgscoop", "hint": "用于在 Bark 通知中心归类消息。"},
+            {"key": "group", "label": "推送分组（可选）", "kind": "text", "required": False, "placeholder": "tg-24h-watch", "hint": "用于在 Bark 通知中心归类消息。"},
         ],
     },
     "serverchan": {
@@ -491,7 +491,7 @@ def _send_telegram_bot(cfg: dict, content: str) -> None:
 def _send_bark(cfg: dict, content: str, title: str) -> None:
     server = str(cfg.get("server_url") or "https://api.day.app").strip().rstrip("/")
     key = str(cfg.get("device_key") or "").strip()
-    payload: dict = {"title": title or "TGScoop 提醒", "body": content}
+    payload: dict = {"title": title or "tg-24h-watch 提醒", "body": content}
     group = str(cfg.get("group") or "").strip()
     if group:
         payload["group"] = group
@@ -508,7 +508,7 @@ def _send_serverchan(cfg: dict, content: str, title: str) -> None:
         url = f"https://{num}.push.ft07.com/send/{urllib.parse.quote(key)}.send" if num else f"https://sctapi.ftqq.com/{urllib.parse.quote(key)}.send"
     else:
         url = f"https://sctapi.ftqq.com/{urllib.parse.quote(key)}.send"
-    data = _request_json(url, {"title": title or "TGScoop 提醒", "desp": content})
+    data = _request_json(url, {"title": title or "tg-24h-watch 提醒", "desp": content})
     code = data.get("code")
     if code not in (0, None):
         raise NotifyError(f"Server酱返回错误 {code}：{data.get('message') or ''}".strip())
@@ -517,7 +517,7 @@ def _send_serverchan(cfg: dict, content: str, title: str) -> None:
 def _send_pushplus(cfg: dict, content: str, title: str) -> None:
     payload: dict = {
         "token": str(cfg.get("token") or "").strip(),
-        "title": title or "TGScoop 提醒",
+        "title": title or "tg-24h-watch 提醒",
         "content": content,
         "template": "txt",
     }
@@ -531,7 +531,7 @@ def _send_pushplus(cfg: dict, content: str, title: str) -> None:
 
 def _send_ntfy(cfg: dict, content: str, title: str) -> None:
     url = str(cfg.get("topic_url") or "").strip()
-    headers = {"Title": (title or "TGScoop").encode("utf-8").decode("latin-1", errors="ignore")}
+    headers = {"Title": (title or "tg-24h-watch").encode("utf-8").decode("latin-1", errors="ignore")}
     token = str(cfg.get("token") or "").strip()
     if token:
         headers["Authorization"] = f"Bearer {token}"
@@ -556,7 +556,7 @@ def _send_email_smtp(cfg: dict, content: str, title: str) -> None:
     if not recipients:
         raise NotifyError("收件邮箱不能为空")
     msg = EmailMessage()
-    msg["Subject"] = title or "TGScoop 消息提醒"
+    msg["Subject"] = title or "tg-24h-watch 消息提醒"
     msg["From"] = username
     msg["To"] = ", ".join(recipients)
     msg.set_content(content)
@@ -583,7 +583,7 @@ def _send_generic(cfg: dict, content: str, kind: str, title: str) -> None:
     if token:
         headers["Authorization"] = f"Bearer {token}"
     payload = {
-        "source": "tgscoop",
+        "source": "tg-24h-watch",
         "kind": kind,
         "title": title,
         "text": content,
@@ -675,4 +675,4 @@ def format_alert(candidates: list[dict], max_text: int = 400) -> str:
 
 def test_message() -> str:
     now = datetime.now(watch.CST).strftime("%Y-%m-%d %H:%M:%S")
-    return f"【TGScoop】通知渠道测试\n{now}\n如果你收到这条消息，说明该通知渠道已经接通。"
+    return f"【tg-24h-watch】通知渠道测试\n{now}\n如果你收到这条消息，说明该通知渠道已经接通。"

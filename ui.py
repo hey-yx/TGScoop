@@ -156,7 +156,7 @@ def check_auth(force: bool = False) -> dict:
                     "authorized": bool(authed),
                     "user": user_str if authed else "",
                     "proxy": acc.get("proxy", ""),
-                    "device_model": acc.get("device_model") or cfg.get("device_model", "TGScoop"),
+                    "device_model": acc.get("device_model") or cfg.get("device_model", "tg-24h-watch"),
                     "system_version": acc.get("system_version") or cfg.get("system_version", "macOS"),
                     "app_version": acc.get("app_version") or cfg.get("app_version", "1.0.0"),
                     "api_id": acc.get("api_id") or 0,
@@ -184,7 +184,7 @@ def check_auth(force: bool = False) -> dict:
             "authorized": False,
             "user": acc.get("user", ""),
             "proxy": acc.get("proxy", ""),
-            "device_model": acc.get("device_model") or cfg.get("device_model", "TGScoop"),
+            "device_model": acc.get("device_model") or cfg.get("device_model", "tg-24h-watch"),
             "system_version": acc.get("system_version") or cfg.get("system_version", "macOS"),
             "app_version": acc.get("app_version") or cfg.get("app_version", "1.0.0"),
             "api_id": acc.get("api_id") or 0,
@@ -765,7 +765,7 @@ def _telegram_public(cfg: dict) -> dict:
     return {
         "api_id": cfg.get("api_id") or "",
         "has_api_hash": bool(cfg.get("api_hash")),
-        "device_model": cfg.get("device_model") or "TGScoop",
+        "device_model": cfg.get("device_model") or "tg-24h-watch",
         "app_version": cfg.get("app_version") or "1.0.0",
         "tg_client": cfg.get("tg_client") or "",
         "tg_clients": detect_tg_clients(),
@@ -1752,9 +1752,9 @@ def main() -> None:
     if cfg.get("intent") and not CRITERIA.exists():
         write_criteria(cfg["intent"])
     reset_scheduler_times(cfg)
-    threading.Thread(target=scheduler_loop, args=(SCHED_STOP,), daemon=True, name="tgscoop-scheduler").start()
+    threading.Thread(target=scheduler_loop, args=(SCHED_STOP,), daemon=True, name="tg-24h-watch-scheduler").start()
     srv = ThreadingHTTPServer((HOST, PORT), Handler)
-    print(f"tgscoop UI: http://{HOST}:{PORT}", flush=True)
+    print(f"tg-24h-watch UI: http://{HOST}:{PORT}", flush=True)
     srv.serve_forever()
 
 
